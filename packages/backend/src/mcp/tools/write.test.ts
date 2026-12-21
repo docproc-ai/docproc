@@ -253,10 +253,12 @@ describe('write tools', () => {
       expect(startProc).toHaveBeenCalledWith('d1', {
         userId: USER.id,
         model: 'm/x',
+        unapprove: undefined,
       })
       expect(JSON.parse(text(res))).toEqual({
         status: 'processed',
         extractedData: { total: 5 },
+        discarded: false,
       })
     })
 
@@ -320,6 +322,53 @@ describe('write tools', () => {
       expect(JSON.parse(text(res))).toEqual({
         status: 'approved',
         extractedData: { a: 1 },
+        discarded: false,
+      })
+    })
+
+    it('tells the caller to pass unapprove for an approved document', async () => {
+      startProc.mockRejectedValue(
+        new ServiceError(
+          'conflict',
+          'Document is approved. Reprocess with unapprove to re-extract; downstream systems will receive document.unapproved.',
+        ),
+      )
+      const res = await call('process_document', { document: 'doc-1' })
+      expect(res.isError).toBe(true)
+      expect(text(res)).toContain('unapprove')
+    })
+
+    it('passes unapprove: true to the service', async () => {
+      startProc.mockResolvedValue({
+        jobId: 'j1',
+        done: Promise.resolve({
+          extractedData: {},
+          status: 'processed',
+          discarded: false,
+        }),
+      })
+      await call('process_document', { document: 'doc-1', unapprove: true })
+      expect(startProc).toHaveBeenCalledWith(
+        'd1',
+        expect.objectContaining({ unapprove: true }),
+      )
+    })
+
+    it('reports a discarded result with the saved status and data', async () => {
+      startProc.mockResolvedValue({
+        jobId: 'j1',
+        done: Promise.resolve({
+          extractedData: { saved: true },
+          status: 'approved',
+          discarded: true,
+        }),
+      })
+      const res = await call('process_document', { document: 'doc-1' })
+      expect(res.isError).toBeFalsy()
+      expect(JSON.parse(text(res))).toMatchObject({
+        discarded: true,
+        status: 'approved',
+        extractedData: { saved: true },
       })
     })
   })
@@ -460,8 +509,55 @@ describe('write tools', () => {
       )
       expect(JSON.parse(text(res))).toEqual({
         updated: ['a', 'b'],
+        conflicts: [],
         notFound: [],
       })
+    })
+
+    it('returns the current document, no error, when nothing changed', async () => {
+      update.mockResolvedValue({
+        document: { ...DOC, status: 'approved' },
+        changed: false,
+      } as never)
+      const res = await call('set_document_status', {
+        documents: ['a'],
+        status: 'approved',
+      })
+      expect(res.isError).toBeFalsy()
+      expect(JSON.parse(text(res)).updated).toEqual(['d1'])
+    })
+
+    it('reports a per-document conflict alongside the successes', async () => {
+      getDoc.mockImplementation(
+        async (r) => ({ ...DOC, id: String(r) }) as never,
+      )
+      update.mockImplementation(async (d) => {
+        if (d.id === 'b') throw new ServiceError('conflict', 'lost the race')
+        return { document: d, changed: true } as never
+      })
+      const res = await call('set_document_status', {
+        documents: ['a', 'b', 'c'],
+        status: 'rejected',
+        rejectionReason: 'blurry',
+      })
+      expect(res.isError).toBeFalsy()
+      expect(JSON.parse(text(res))).toEqual({
+        updated: ['a', 'c'],
+        conflicts: [{ id: 'b', error: 'lost the race' }],
+        notFound: [],
+      })
+    })
+
+    it('still propagates non-service errors', async () => {
+      update.mockRejectedValue(new Error('db down'))
+      const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+      const res = await call('set_document_status', {
+        documents: ['a'],
+        status: 'approved',
+      })
+      errSpy.mockRestore()
+      expect(res.isError).toBe(true)
+      expect(text(res)).not.toContain('db down')
     })
 
     it('passes the rejection reason', async () => {
@@ -514,6 +610,7 @@ describe('write tools', () => {
       expect(res.isError).toBeFalsy()
       expect(JSON.parse(text(res))).toEqual({
         updated: ['d1'],
+        conflicts: [],
         notFound: ['zzz'],
       })
     })
