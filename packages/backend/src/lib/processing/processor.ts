@@ -1,11 +1,7 @@
 import { OpenRouter } from '@openrouter/sdk'
 import { jsonrepair } from 'jsonrepair'
 import { storage } from '../../storage'
-import {
-  type DocumentSelect,
-  getDocument,
-  updateDocument,
-} from '../db/document-operations'
+import { type DocumentSelect, getDocument } from '../db/document-operations'
 import { PROCESSING_STALE_MS, saveRunResult } from '../db/document-status'
 import { getDocumentType } from '../db/document-type-operations'
 import { generateSlugFromPattern } from '../slug-template'
@@ -326,7 +322,7 @@ export async function processAndSaveDocument(
  */
 export async function prepareDocumentForStreaming(
   documentId: string,
-  options: ProcessingOptions = {},
+  options: ProcessingOptions & { runId: string; signal?: AbortSignal },
 ): Promise<{
   schema: Record<string, unknown>
   modelName: string
@@ -338,9 +334,18 @@ export async function prepareDocumentForStreaming(
     >
   }>
   documentId: string
-  updateDocumentOnComplete: (data: Record<string, unknown>) => Promise<void>
+  /** Set when validation rejected the document but the guarded save was discarded. */
+  discardedRejection?: DocumentSelect | null
+  updateDocumentOnComplete: (
+    data: Record<string, unknown>,
+  ) => Promise<{ discarded: boolean; document: DocumentSelect | null }>
 }> {
-  const { skipValidation = false, overrideModel } = options
+  const {
+    skipValidation = false,
+    overrideModel,
+    runId,
+    signal = runDeadline(),
+  } = options
 
   // Get the document
   const doc = await getDocument(documentId)
@@ -367,14 +372,30 @@ export async function prepareDocumentForStreaming(
       fileBuffer,
       doc.filename,
       modelName,
+      signal,
     )
 
     if (!validation.isValid) {
-      await updateDocument(documentId, {
+      const rejection = await saveRunResult(documentId, runId, {
         status: 'rejected',
         rejectionReason:
           validation.reason || 'Document does not match expected type',
       })
+      if (!rejection.changed) {
+        console.warn(`[processing] result discarded for ${documentId}`)
+        return {
+          schema,
+          modelName,
+          systemPrompt: getSystemPrompt(),
+          messages: [],
+          documentId,
+          discardedRejection: rejection.document,
+          updateDocumentOnComplete: async () => ({
+            discarded: true,
+            document: rejection.document,
+          }),
+        }
+      }
 
       throw new Error(
         `Document validation failed: ${validation.reason || 'Document does not match expected type'}`,
@@ -415,16 +436,25 @@ export async function prepareDocumentForStreaming(
         slug = generateSlugFromPattern(docType.slugPattern, data, doc.id)
       }
 
-      const updatedDoc = await updateDocument(documentId, {
-        extractedData: data,
-        status: 'processed',
-        schemaSnapshot: schema,
-        ...(slug && { slug }),
-      })
+      const { changed, document: savedDoc } = await saveRunResult(
+        documentId,
+        runId,
+        {
+          extractedData: data,
+          status: 'processed',
+          schemaSnapshot: schema,
+          ...(slug && { slug }),
+        },
+      )
 
-      if (updatedDoc) {
-        triggerWebhookAsync(docType.id, updatedDoc, 'document.processed')
+      if (!changed) {
+        console.warn(`[processing] result discarded for ${documentId}`)
+        return { discarded: true, document: savedDoc }
       }
+      if (savedDoc) {
+        triggerWebhookAsync(docType.id, savedDoc, 'document.processed')
+      }
+      return { discarded: false, document: savedDoc }
     },
   }
 }

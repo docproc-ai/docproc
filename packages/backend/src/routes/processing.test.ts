@@ -13,7 +13,12 @@ vi.mock('../services/documents', () => ({
   startSingleDocumentProcessing: vi.fn(),
 }))
 vi.mock('../lib/db/document-operations', () => ({ getDocument: vi.fn() }))
-vi.mock('../lib/db/document-status', () => ({ releaseRun: vi.fn() }))
+vi.mock('../lib/db/document-status', () => ({
+  claimForProcessing: vi.fn(),
+  releaseRun: vi.fn(),
+  PROCESSING_STALE_MS: 600_000,
+}))
+vi.mock('../lib/webhooks', () => ({ triggerWebhookAsync: vi.fn() }))
 vi.mock('../lib/db/job-operations', () => ({
   cancelBatch: vi.fn(),
   cancelJob: vi.fn(),
