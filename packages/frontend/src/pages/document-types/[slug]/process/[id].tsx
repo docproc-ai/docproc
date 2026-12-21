@@ -1,6 +1,7 @@
 import { useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import { XCircle, Zap } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { toast } from 'sonner'
 import { DataEditorTab } from '@/components/editor-tabs'
 import { FormRenderer } from '@/components/form-renderer'
 import { ProcessingBanner } from '@/components/processing-banner'
@@ -126,10 +127,14 @@ export default function DocumentEditorPage() {
     const { data: saved } = await refetchDoc()
     setEditedData((saved?.extractedData as Record<string, unknown>) || {})
     setHasChanges(false)
-    await updateDocument.mutateAsync({
-      id: currentDoc.id,
-      data: { status: 'approved' },
-    })
+    try {
+      await updateDocument.mutateAsync({
+        id: currentDoc.id,
+        data: { status: 'approved' },
+      })
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Failed to approve')
+    }
   }, [currentDoc, stopFn, refetchDoc, updateDocument])
 
   const handleSave = useCallback(async () => {

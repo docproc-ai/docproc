@@ -239,47 +239,16 @@ export function useDocumentTypeLiveUpdates(documentTypeId: string | undefined) {
         if (event.documentId) {
           if (event.type === 'job:completed' || event.type === 'job:failed') {
             refreshDocument(queryClient, event.documentId)
-          } else if (event.type === 'job:progress') {
-            // Partial data is not written to the cache (it could be discarded);
-            // only mark the document as processing.
-            queryClient.setQueryData(
-              ['document', event.documentId],
-              (old: unknown) => {
-                if (!old || typeof old !== 'object') return old
-                return { ...old, status: 'processing' }
-              },
-            )
           } else if (event.type === 'job:started') {
-            // Optimistically mark document as processing in individual cache
-            queryClient.setQueryData(
-              ['document', event.documentId],
-              (old: unknown) => {
-                if (!old || typeof old !== 'object') return old
-                return {
-                  ...old,
-                  status: 'processing',
-                }
-              },
-            )
-            // Also update documents list cache to show processing status
-            queryClient.setQueriesData(
-              { queryKey: ['documents'], exact: false },
-              (old: unknown) => {
-                if (!old || typeof old !== 'object' || !('documents' in old))
-                  return old
-                const data = old as {
-                  documents: Array<{ id: string; status: string | null }>
-                }
-                return {
-                  ...data,
-                  documents: data.documents.map((doc) =>
-                    doc.id === event.documentId
-                      ? { ...doc, status: 'processing' }
-                      : doc,
-                  ),
-                }
-              },
-            )
+            // The server owns processingActive; refetch rather than fake a status.
+            // job:progress is intentionally ignored for the document cache.
+            queryClient.invalidateQueries({
+              queryKey: ['document', event.documentId],
+            })
+            queryClient.invalidateQueries({
+              queryKey: ['documents'],
+              exact: false,
+            })
           }
         }
 

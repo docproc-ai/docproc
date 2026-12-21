@@ -336,6 +336,10 @@ export function useProcessDocumentStreaming() {
                     try {
                       const { jobId } = JSON.parse(data)
                       onStarted(jobId)
+                      // The claim is in place; pick up processingActive
+                      queryClient.invalidateQueries({
+                        queryKey: ['document', documentId],
+                      })
                     } catch (_e) {
                       // Ignore parse errors
                     }

@@ -265,11 +265,17 @@ export default function ProcessLayout() {
 
   const handleApprove = useCallback(async () => {
     if (!currentDoc) return
-    await updateDocument.mutateAsync({
-      id: currentDoc.id,
-      data: { status: 'approved' },
-    })
-  }, [currentDoc, updateDocument])
+    // Approving mid-stream behaves like "Approve anyway": stop first
+    if (abortStreamRef.current && !(await handleStop())) return
+    try {
+      await updateDocument.mutateAsync({
+        id: currentDoc.id,
+        data: { status: 'approved' },
+      })
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Failed to approve')
+    }
+  }, [currentDoc, updateDocument, handleStop])
 
   const handleUnapprove = useCallback(async () => {
     if (!currentDoc) return
