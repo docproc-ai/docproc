@@ -19,7 +19,7 @@ import {
   updateJobStatus,
 } from '../lib/db/job-operations'
 import { processAndSaveDocument } from '../lib/processing'
-import { triggerWebhookAsync } from '../lib/webhooks'
+import { triggerWebhook, triggerWebhookAsync } from '../lib/webhooks'
 import {
   emitJobCompleted,
   emitJobFailed,
@@ -206,6 +206,12 @@ async function applyUpdate(
 
   const { changed, document } = await transitionDocument(doc.id, guard, set)
   if (!changed && document && hasEdits) {
+    if (document.status === status) {
+      // Already in the requested status: keep the edits, no status webhook.
+      const { status: _status, ...dataSet } = set
+      const edit = await transitionDocument(doc.id, {}, dataSet)
+      return { document: edit.document, changed: edit.changed }
+    }
     throw new ServiceError(
       'conflict',
       'Document status changed while you were editing; reload and try again',
@@ -234,10 +240,14 @@ export async function bulkUpdateStatusWithWebhooks(
   status: DocumentStatus,
   userId?: string,
 ): Promise<number> {
-  const fire: Array<() => void> = []
+  const fire: Array<{
+    typeId: string
+    doc: DocumentSelect
+    event: WebhookEvent
+  }> = []
   let changedCount = 0
 
-  for (const id of ids) {
+  for (const id of new Set(ids)) {
     try {
       const doc = await getDocument(id)
       if (!doc) continue
@@ -248,9 +258,7 @@ export async function bulkUpdateStatusWithWebhooks(
       if (!changed) continue
       changedCount++
       if (event && document) {
-        fire.push(() =>
-          triggerWebhookAsync(doc.documentTypeId, document, event),
-        )
+        fire.push({ typeId: doc.documentTypeId, doc: document, event })
       }
     } catch (error) {
       console.error(`Bulk status update failed for document ${id}:`, error)
@@ -258,7 +266,15 @@ export async function bulkUpdateStatusWithWebhooks(
   }
 
   const limit = pLimit(5)
-  await Promise.all(fire.map((f) => limit(async () => f())))
+  // Deliver in the background, at most 5 at a time; don't block the response.
+  void Promise.allSettled(
+    fire.map((f) => limit(() => triggerWebhook(f.typeId, f.doc, f.event))),
+  ).then((results) => {
+    for (const r of results) {
+      if (r.status === 'rejected')
+        console.error('Bulk webhook error:', r.reason)
+    }
+  })
   return changedCount
 }
 

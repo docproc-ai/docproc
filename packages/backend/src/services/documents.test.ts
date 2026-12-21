@@ -15,7 +15,10 @@ vi.mock('../lib/db/job-operations', () => ({
 vi.mock('../storage', () => ({
   storage: { upload: vi.fn() },
 }))
-vi.mock('../lib/webhooks', () => ({ triggerWebhookAsync: vi.fn() }))
+vi.mock('../lib/webhooks', () => ({
+  triggerWebhookAsync: vi.fn(),
+  triggerWebhook: vi.fn(),
+}))
 vi.mock('../lib/websocket', () => ({
   emitJobStarted: vi.fn(),
   emitJobCompleted: vi.fn(),
@@ -28,7 +31,7 @@ import { createDocument, getDocument } from '../lib/db/document-operations'
 import { transitionDocument } from '../lib/db/document-status'
 import { createJob, updateJobStatus } from '../lib/db/job-operations'
 import { processAndSaveDocument } from '../lib/processing'
-import { triggerWebhookAsync } from '../lib/webhooks'
+import { triggerWebhook, triggerWebhookAsync } from '../lib/webhooks'
 import { emitJobFailed } from '../lib/websocket'
 import { storage } from '../storage'
 import {
@@ -148,17 +151,45 @@ describe('updateDocumentWithWebhooks', () => {
     expect(transition.mock.calls[0][2].clearMarker).toBeFalsy()
   })
 
-  it('status + extractedData when the guard fails → ServiceError conflict', async () => {
+  it('status + extractedData when the guard fails (status moved elsewhere) → ServiceError conflict', async () => {
     transition.mockResolvedValue({
       changed: false,
-      document: asAny({ ...base, status: 'approved' }),
+      document: asAny({ ...base, status: 'rejected' }),
     })
     await expect(
-      updateDocumentWithWebhooks(asAny({ ...base, status: 'processed' }), {
-        status: 'approved',
+      updateDocumentWithWebhooks(asAny({ ...base, status: 'approved' }), {
+        status: 'processed',
         extractedData: { a: 1 },
       }),
     ).rejects.toMatchObject({ name: 'ServiceError', code: 'conflict' })
+    expect(triggerWebhookAsync).not.toHaveBeenCalled()
+  })
+
+  it('resending the current status with edits applies the edits, no status webhook', async () => {
+    const current = asAny({ ...base, status: 'approved' })
+    const edited = asAny({
+      ...base,
+      status: 'approved',
+      extractedData: { a: 1 },
+    })
+    transition
+      .mockResolvedValueOnce({ changed: false, document: current })
+      .mockResolvedValueOnce({ changed: true, document: edited })
+    const res = await updateDocumentWithWebhooks(
+      asAny({ ...base, status: 'approved' }),
+      {
+        status: 'approved',
+        extractedData: { a: 1 },
+      },
+    )
+    expect(res).toEqual({ document: edited, changed: true })
+    expect(transition).toHaveBeenNthCalledWith(
+      2,
+      'd1',
+      {},
+      expect.objectContaining({ extractedData: { a: 1 }, clearMarker: true }),
+    )
+    expect(transition.mock.calls[1][2]).not.toHaveProperty('status')
     expect(triggerWebhookAsync).not.toHaveBeenCalled()
   })
 
@@ -174,12 +205,15 @@ describe('updateDocumentWithWebhooks', () => {
 })
 
 describe('bulkUpdateStatusWithWebhooks', () => {
+  const flush = () => new Promise((r) => setTimeout(r, 0))
+
   it('fires one webhook per changed document and returns the changed count', async () => {
     const a = asAny({ id: 'a', documentTypeId: 't1', status: 'processed' })
     const b = asAny({ id: 'b', documentTypeId: 't1', status: 'approved' })
     vi.mocked(getDocument).mockImplementation(async (id) =>
       id === 'a' ? a : id === 'b' ? b : null,
     )
+    vi.mocked(triggerWebhook).mockResolvedValue(undefined as never)
     vi.mocked(transitionDocument).mockImplementation(async (id) =>
       id === 'a'
         ? { changed: true, document: asAny({ ...a, status: 'approved' }) }
@@ -190,13 +224,62 @@ describe('bulkUpdateStatusWithWebhooks', () => {
       'approved',
       'u1',
     )
+    await flush()
     expect(count).toBe(1)
-    expect(triggerWebhookAsync).toHaveBeenCalledTimes(1)
-    expect(triggerWebhookAsync).toHaveBeenCalledWith(
+    expect(triggerWebhook).toHaveBeenCalledTimes(1)
+    expect(triggerWebhook).toHaveBeenCalledWith(
       't1',
       expect.objectContaining({ id: 'a' }),
       'document.approved',
     )
+  })
+
+  it('dedupes ids: [a, a] approve → 1 webhook, returns 1', async () => {
+    const a = asAny({ id: 'a', documentTypeId: 't1', status: 'processed' })
+    vi.mocked(getDocument).mockResolvedValue(a)
+    vi.mocked(triggerWebhook).mockResolvedValue(undefined as never)
+    vi.mocked(transitionDocument)
+      .mockResolvedValueOnce({ changed: true, document: a })
+      .mockResolvedValue({ changed: false, document: a })
+    const count = await bulkUpdateStatusWithWebhooks(['a', 'a'], 'approved')
+    await flush()
+    expect(count).toBe(1)
+    expect(transitionDocument).toHaveBeenCalledTimes(1)
+    expect(triggerWebhook).toHaveBeenCalledTimes(1)
+  })
+
+  it('runs at most 5 webhooks at once, without blocking the result', async () => {
+    const ids = Array.from({ length: 8 }, (_, i) => `d${i}`)
+    vi.mocked(getDocument).mockImplementation(async (id) =>
+      asAny({ id, documentTypeId: 't1', status: 'processed' }),
+    )
+    vi.mocked(transitionDocument).mockImplementation(async (id) => ({
+      changed: true,
+      document: asAny({ id, documentTypeId: 't1', status: 'approved' }),
+    }))
+    let inFlight = 0
+    let peak = 0
+    const releases: Array<() => void> = []
+    vi.mocked(triggerWebhook).mockImplementation(() => {
+      inFlight++
+      peak = Math.max(peak, inFlight)
+      return new Promise<void>((resolve) => {
+        releases.push(() => {
+          inFlight--
+          resolve()
+        })
+      }) as never
+    })
+    const count = await bulkUpdateStatusWithWebhooks(ids, 'approved')
+    expect(count).toBe(8)
+    await flush()
+    expect(inFlight).toBe(5)
+    while (releases.length > 0) {
+      releases.shift()?.()
+      await flush()
+    }
+    expect(triggerWebhook).toHaveBeenCalledTimes(8)
+    expect(peak).toBe(5)
   })
 })
 
