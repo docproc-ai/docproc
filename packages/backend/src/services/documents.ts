@@ -12,6 +12,7 @@ import {
   type UpdateDocumentData,
 } from '../lib/db/document-operations'
 import {
+  cancelProcessing,
   claimForProcessing,
   releaseRun,
   type StatusGuard,
@@ -22,6 +23,7 @@ import {
   createBatch,
   createJob,
   DISCARDED_NOTE,
+  getActiveJobByRunId,
   updateJobStatus,
 } from '../lib/db/job-operations'
 import { processAndSaveDocument } from '../lib/processing'
@@ -366,4 +368,26 @@ export async function startSingleDocumentProcessing(
   done.catch(() => {})
 
   return { jobId: job.id, done }
+}
+
+/**
+ * Clear the run marker so the in-flight extraction's save becomes a no-op,
+ * and fail the in-memory job that held it.
+ */
+export async function cancelDocumentProcessing(
+  documentId: string,
+): Promise<DocumentSelect | null> {
+  const { document: doc, previousRunId } = await cancelProcessing(documentId)
+  if (!doc || !previousRunId) return doc
+
+  const job = await getActiveJobByRunId(previousRunId)
+  if (job) {
+    const error = 'Cancelled by user'
+    await updateJobStatus(job.id, 'failed', {
+      error,
+      completedAt: new Date(),
+    })
+    emitJobFailed(job.id, documentId, doc.documentTypeId, error, job.batchId)
+  }
+  return doc
 }

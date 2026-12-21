@@ -8,12 +8,14 @@ vi.mock('../lib/db/document-status', () => ({
   transitionDocument: vi.fn(),
   claimForProcessing: vi.fn(),
   releaseRun: vi.fn(),
+  cancelProcessing: vi.fn(),
 }))
 vi.mock('../lib/db/job-operations', () => ({
   DISCARDED_NOTE:
     'discarded: document approved, cancelled or superseded during extraction',
   createBatch: vi.fn(),
   createJob: vi.fn(),
+  getActiveJobByRunId: vi.fn(),
   updateJobStatus: vi.fn(),
 }))
 vi.mock('../storage', () => ({
@@ -33,17 +35,23 @@ vi.mock('./batch', () => ({ processBatchInBackground: vi.fn() }))
 
 import { createDocument, getDocument } from '../lib/db/document-operations'
 import {
+  cancelProcessing,
   claimForProcessing,
   releaseRun,
   transitionDocument,
 } from '../lib/db/document-status'
-import { createJob, updateJobStatus } from '../lib/db/job-operations'
+import {
+  createJob,
+  getActiveJobByRunId,
+  updateJobStatus,
+} from '../lib/db/job-operations'
 import { processAndSaveDocument } from '../lib/processing'
 import { triggerWebhook, triggerWebhookAsync } from '../lib/webhooks'
 import { emitJobFailed } from '../lib/websocket'
 import { storage } from '../storage'
 import {
   bulkUpdateStatusWithWebhooks,
+  cancelDocumentProcessing,
   startSingleDocumentProcessing,
   updateDocumentWithWebhooks,
   uploadDocuments,
@@ -444,5 +452,54 @@ describe('startSingleDocumentProcessing', () => {
         note: 'discarded: document approved, cancelled or superseded during extraction',
       }),
     )
+  })
+})
+
+describe('cancelDocumentProcessing', () => {
+  it('fails the active job and emits job:failed', async () => {
+    const doc = { id: 'd1', documentTypeId: 't1' }
+    vi.mocked(cancelProcessing).mockResolvedValue(
+      asAny({ document: doc, previousRunId: 'run-1' }),
+    )
+    vi.mocked(getActiveJobByRunId).mockResolvedValue(
+      asAny({ id: 'j1', batchId: 'b1' }),
+    )
+
+    const result = await cancelDocumentProcessing('d1')
+
+    expect(result).toBe(doc)
+    expect(getActiveJobByRunId).toHaveBeenCalledWith('run-1')
+    expect(updateJobStatus).toHaveBeenCalledWith(
+      'j1',
+      'failed',
+      expect.objectContaining({ error: 'Cancelled by user' }),
+    )
+    expect(emitJobFailed).toHaveBeenCalledWith(
+      'j1',
+      'd1',
+      't1',
+      'Cancelled by user',
+      'b1',
+    )
+  })
+
+  it('touches no job when there was no active run', async () => {
+    const doc = { id: 'd1', documentTypeId: 't1' }
+    vi.mocked(cancelProcessing).mockResolvedValue(
+      asAny({ document: doc, previousRunId: null }),
+    )
+
+    expect(await cancelDocumentProcessing('d1')).toBe(doc)
+    expect(getActiveJobByRunId).not.toHaveBeenCalled()
+    expect(updateJobStatus).not.toHaveBeenCalled()
+    expect(emitJobFailed).not.toHaveBeenCalled()
+  })
+
+  it('returns null for a missing document', async () => {
+    vi.mocked(cancelProcessing).mockResolvedValue({
+      document: null,
+      previousRunId: null,
+    })
+    expect(await cancelDocumentProcessing('nope')).toBeNull()
   })
 })

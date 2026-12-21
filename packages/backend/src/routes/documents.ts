@@ -22,6 +22,7 @@ import {
 } from '../schemas'
 import {
   bulkUpdateStatusWithWebhooks,
+  cancelDocumentProcessing,
   updateDocumentWithWebhooks,
 } from '../services/documents'
 import { ServiceError } from '../services/errors'
@@ -249,6 +250,29 @@ const updateRoute = createRoute({
   },
 })
 
+const cancelProcessingRoute = createRoute({
+  method: 'post',
+  path: '/{id}/cancel-processing',
+  tags: ['Documents'],
+  summary: 'Cancel an in-flight extraction for a document',
+  middleware: [requireAuth, requirePermission('document', 'update')] as const,
+  request: { params: idParam },
+  responses: {
+    200: {
+      description: 'Document with the processing marker cleared',
+      content: { 'application/json': { schema: documentResponse } },
+    },
+    404: {
+      description: 'Not found',
+      content: { 'application/json': { schema: errorResponse } },
+    },
+    500: {
+      description: 'Server error',
+      content: { 'application/json': { schema: errorResponse } },
+    },
+  },
+})
+
 const deleteRoute = createRoute({
   method: 'delete',
   path: '/{id}',
@@ -465,6 +489,24 @@ export const documentsRoutes = new OpenAPIHono()
       }
       console.error('Failed to update document:', error)
       return c.json({ error: 'Failed to update document' }, 500)
+    }
+  })
+
+  .openapi(cancelProcessingRoute, async (c) => {
+    try {
+      const { id } = c.req.valid('param')
+      const doc = await getDocumentBySlugOrId(id)
+      if (!doc) {
+        return c.json({ error: 'Document not found' }, 404)
+      }
+      const result = await cancelDocumentProcessing(doc.id)
+      if (!result) {
+        return c.json({ error: 'Document not found' }, 404)
+      }
+      return c.json(withProcessingActive(result), 200)
+    } catch (error) {
+      console.error('Failed to cancel processing:', error)
+      return c.json({ error: 'Failed to cancel processing' }, 500)
     }
   })
 

@@ -341,6 +341,20 @@ export async function getActiveBatches(): Promise<Batch[]> {
   return active
 }
 
+export async function getActiveJobByRunId(
+  runId: string,
+): Promise<Job | undefined> {
+  for (const job of jobs.values()) {
+    if (
+      job.runId === runId &&
+      (job.status === 'pending' || job.status === 'processing')
+    ) {
+      return job
+    }
+  }
+  return undefined
+}
+
 export async function getActiveJobs(): Promise<Job[]> {
   const active: Job[] = []
   for (const job of jobs.values()) {

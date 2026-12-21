@@ -14,6 +14,7 @@ const openrouterProvider = createOpenRouter({
 })
 
 import { getDocument } from '../lib/db/document-operations'
+import { releaseRun } from '../lib/db/document-status'
 import {
   cancelBatch,
   cancelJob,
@@ -36,6 +37,20 @@ import {
   requireAuth,
   requirePermission,
 } from '../middleware/auth'
+
+/** Drop the document's run marker if this job still owns it. */
+async function releaseJobMarker(job: {
+  id: string
+  documentId?: string
+  runId?: string
+}): Promise<void> {
+  if (!job.runId || !job.documentId) return
+  try {
+    await releaseRun(job.documentId, job.runId)
+  } catch (error) {
+    console.error(`Failed to release run marker for job ${job.id}:`, error)
+  }
+}
 
 // Shared schemas
 const errorResponse = z.object({ error: z.string() })
@@ -591,6 +606,7 @@ Remember: Output ONLY valid JSON that matches this schema. No explanatory text. 
       }
 
       for (const job of result.cancelledJobs) {
+        await releaseJobMarker(job)
         if (job.documentId) {
           emitJobFailed(
             job.id,
@@ -644,6 +660,8 @@ Remember: Output ONLY valid JSON that matches this schema. No explanatory text. 
       if (!cancelled) {
         return c.json({ error: 'Failed to cancel job' }, 500)
       }
+
+      await releaseJobMarker(cancelled)
 
       let documentTypeId: string | undefined
       if (cancelled.batchId) {
