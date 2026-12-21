@@ -21,6 +21,11 @@ import {
 } from '../lib/websocket'
 import { ServiceError } from './errors'
 
+async function finalOutcome(jobId: string): Promise<'completed' | 'failed'> {
+  const job = await getJob(jobId)
+  return job?.status === 'completed' ? 'completed' : 'failed'
+}
+
 /**
  * Process batch in background
  * Updates job and batch status as processing progresses
@@ -118,13 +123,16 @@ export async function processBatchInBackground(
         const jobId = jobMap.get(documentId)
         if (!jobId) return
 
+        // Count by the job's real final state: a refused update means the
+        // job was already finalized (e.g. cancelled) and keeps that bucket.
+        let outcome: 'completed' | 'failed'
         if (error) {
-          failed++
           const updated = await updateJobStatus(jobId, 'failed', {
             error: error.message,
             completedAt: new Date(),
           })
           if (updated) {
+            outcome = 'failed'
             emitJobFailed(
               jobId,
               documentId,
@@ -132,17 +140,23 @@ export async function processBatchInBackground(
               error.message,
               batchId,
             )
+          } else {
+            outcome = await finalOutcome(jobId)
           }
         } else {
-          completed++
           const updated = await updateJobStatus(jobId, 'completed', {
             completedAt: new Date(),
             ...(discarded && { note: DISCARDED_NOTE }),
           })
           if (updated) {
+            outcome = 'completed'
             emitJobCompleted(jobId, documentId, documentTypeId, batchId)
+          } else {
+            outcome = await finalOutcome(jobId)
           }
         }
+        if (outcome === 'completed') completed++
+        else failed++
 
         await updateBatchProgress(batchId, completed, failed + skipped)
         emitBatchProgress(

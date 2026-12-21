@@ -16,6 +16,8 @@ vi.mock('../lib/db/job-operations', () => ({
   createBatch: vi.fn(),
   createJob: vi.fn(),
   getActiveJobByRunId: vi.fn(),
+  getJobsByBatchId: vi.fn(),
+  updateBatchProgress: vi.fn(),
   updateJobStatus: vi.fn(),
 }))
 vi.mock('../storage', () => ({
@@ -43,6 +45,8 @@ import {
 import {
   createJob,
   getActiveJobByRunId,
+  getJobsByBatchId,
+  updateBatchProgress,
   updateJobStatus,
 } from '../lib/db/job-operations'
 import { processAndSaveDocument } from '../lib/processing'
@@ -481,6 +485,7 @@ describe('cancelDocumentProcessing', () => {
     vi.mocked(getActiveJobByRunId).mockResolvedValue(
       asAny({ id: 'j1', batchId: 'b1' }),
     )
+    vi.mocked(getJobsByBatchId).mockResolvedValue([])
 
     const result = await cancelDocumentProcessing('d1')
 
@@ -498,6 +503,27 @@ describe('cancelDocumentProcessing', () => {
       'Cancelled by user',
       'b1',
     )
+  })
+
+  it('refreshes persisted batch progress when the job belongs to a batch', async () => {
+    vi.mocked(cancelProcessing).mockResolvedValue(
+      asAny({
+        document: { id: 'd1', documentTypeId: 't1' },
+        previousRunId: 'run-1',
+      }),
+    )
+    vi.mocked(getActiveJobByRunId).mockResolvedValue(
+      asAny({ id: 'j1', batchId: 'b1' }),
+    )
+    vi.mocked(getJobsByBatchId).mockResolvedValue(
+      asAny([
+        { id: 'j1', status: 'failed' },
+        { id: 'j2', status: 'completed' },
+        { id: 'j3', status: 'pending' },
+      ]),
+    )
+    await cancelDocumentProcessing('d1')
+    expect(updateBatchProgress).toHaveBeenCalledWith('b1', 1, 1)
   })
 
   it('touches no job when there was no active run', async () => {

@@ -24,6 +24,8 @@ import {
   createJob,
   DISCARDED_NOTE,
   getActiveJobByRunId,
+  getJobsByBatchId,
+  updateBatchProgress,
   updateJobStatus,
 } from '../lib/db/job-operations'
 import { processAndSaveDocument } from '../lib/processing'
@@ -390,6 +392,15 @@ export async function cancelDocumentProcessing(
     })
     if (updated) {
       emitJobFailed(job.id, documentId, doc.documentTypeId, error, job.batchId)
+      if (job.batchId) {
+        // Keep persisted batch progress in step with the failed job.
+        const batchJobs = await getJobsByBatchId(job.batchId)
+        await updateBatchProgress(
+          job.batchId,
+          batchJobs.filter((j) => j.status === 'completed').length,
+          batchJobs.filter((j) => j.status === 'failed').length,
+        )
+      }
     }
   }
   return doc

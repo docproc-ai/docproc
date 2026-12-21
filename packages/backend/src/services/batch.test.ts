@@ -37,6 +37,7 @@ import { claimForProcessing, releaseRun } from '../lib/db/document-status'
 import {
   getJob,
   getJobsByBatchId,
+  updateBatchProgress,
   updateJobStatus,
 } from '../lib/db/job-operations'
 import { processAndSaveDocument } from '../lib/processing/processor'
@@ -132,8 +133,27 @@ describe('processBatchInBackground', () => {
     vi.mocked(processAndSaveDocument).mockResolvedValue(
       asAny({ data: {}, document: {}, discarded: true }),
     )
+    // The job was failed by a single-document cancel in the meantime.
+    vi.mocked(getJob).mockResolvedValue(asAny({ id: 'j1', status: 'pending' }))
+    vi.mocked(getJob).mockResolvedValueOnce(
+      asAny({ id: 'j1', status: 'pending' }),
+    )
+    vi.mocked(processAndSaveDocument).mockImplementation(async () => {
+      vi.mocked(getJob).mockResolvedValue(
+        asAny({ id: 'j1', status: 'failed', error: 'Cancelled by user' }),
+      )
+      return asAny({ data: {}, document: {}, discarded: true })
+    })
     await processBatchInBackground('b1', 't1', ['d1'], undefined, 1)
+    expect(processAndSaveDocument).toHaveBeenCalled()
+    expect(updateJobStatus).toHaveBeenCalledWith(
+      'j1',
+      'completed',
+      expect.objectContaining({ note: expect.any(String) }),
+    )
     expect(emitJobCompleted).not.toHaveBeenCalled()
+    expect(updateBatchProgress).toHaveBeenLastCalledWith('b1', 0, 1)
+    expect(emitBatchCompleted).toHaveBeenCalledWith('b1', 't1', 0, 1, 1)
   })
 
   it('passes unapprove to the claim and fires document.unapproved once', async () => {
