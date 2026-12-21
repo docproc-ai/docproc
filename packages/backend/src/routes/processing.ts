@@ -390,25 +390,29 @@ Remember: Output ONLY valid JSON that matches this schema. No explanatory text. 
           const finalData = safeParseJson(fullText)
           if (finalData) {
             await streamingContext.updateDocumentOnComplete(finalData)
-            await updateJobStatus(job.id, 'completed', {
+            const updated = await updateJobStatus(job.id, 'completed', {
               completedAt: new Date(),
             })
-            emitJobCompleted(job.id, documentId, doc.documentTypeId)
+            if (updated) {
+              emitJobCompleted(job.id, documentId, doc.documentTypeId)
+            }
             await stream.writeSSE({
               event: 'complete',
               data: JSON.stringify(finalData),
             })
           } else {
-            await updateJobStatus(job.id, 'failed', {
+            const updated = await updateJobStatus(job.id, 'failed', {
               error: 'Failed to parse extracted data',
               completedAt: new Date(),
             })
-            emitJobFailed(
-              job.id,
-              documentId,
-              doc.documentTypeId,
-              'Failed to parse extracted data',
-            )
+            if (updated) {
+              emitJobFailed(
+                job.id,
+                documentId,
+                doc.documentTypeId,
+                'Failed to parse extracted data',
+              )
+            }
             await stream.writeSSE({
               event: 'error',
               data: 'Failed to parse extracted data',
@@ -422,11 +426,13 @@ Remember: Output ONLY valid JSON that matches this schema. No explanatory text. 
         } catch (error) {
           const message =
             error instanceof Error ? error.message : 'Processing failed'
-          await updateJobStatus(job.id, 'failed', {
+          const updated = await updateJobStatus(job.id, 'failed', {
             error: message,
             completedAt: new Date(),
           })
-          emitJobFailed(job.id, documentId, doc.documentTypeId, message)
+          if (updated) {
+            emitJobFailed(job.id, documentId, doc.documentTypeId, message)
+          }
           await stream.writeSSE({
             event: 'error',
             data: message,
@@ -437,11 +443,13 @@ Remember: Output ONLY valid JSON that matches this schema. No explanatory text. 
       console.error('Streaming error:', error)
       const message =
         error instanceof Error ? error.message : 'Processing failed'
-      await updateJobStatus(job.id, 'failed', {
+      const updated = await updateJobStatus(job.id, 'failed', {
         error: message,
         completedAt: new Date(),
       })
-      emitJobFailed(job.id, documentId, doc.documentTypeId, message)
+      if (updated) {
+        emitJobFailed(job.id, documentId, doc.documentTypeId, message)
+      }
       return c.json({ error: message }, 500)
     }
   })

@@ -135,6 +135,9 @@ export async function updateJobStatus(
 ): Promise<Job | undefined> {
   const job = jobs.get(id)
   if (!job) return undefined
+  // Terminal states are final (e.g. a cancelled job must not flip to
+  // completed when its run finishes). undefined means "not updated".
+  if (job.status === 'completed' || job.status === 'failed') return undefined
 
   job.status = status
   if (extra?.progress) job.progress = extra.progress

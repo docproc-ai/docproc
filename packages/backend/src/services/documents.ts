@@ -331,11 +331,11 @@ export async function startSingleDocumentProcessing(
         { overrideModel: opts.model, runId },
       )
 
-      await updateJobStatus(job.id, 'completed', {
+      const updated = await updateJobStatus(job.id, 'completed', {
         completedAt: new Date(),
         ...(discarded && { note: DISCARDED_NOTE }),
       })
-      emitJobCompleted(job.id, documentId, doc.documentTypeId)
+      if (updated) emitJobCompleted(job.id, documentId, doc.documentTypeId)
 
       return {
         // When discarded, `data` was never saved: report what is saved.
@@ -355,11 +355,12 @@ export async function startSingleDocumentProcessing(
       } catch (releaseError) {
         console.error('Failed to release processing marker:', releaseError)
       }
-      await updateJobStatus(job.id, 'failed', {
+      const updated = await updateJobStatus(job.id, 'failed', {
         error: message,
         completedAt: new Date(),
       })
-      emitJobFailed(job.id, documentId, doc.documentTypeId, message)
+      if (updated)
+        emitJobFailed(job.id, documentId, doc.documentTypeId, message)
 
       throw error instanceof Error ? error : new Error(message)
     }
@@ -383,11 +384,13 @@ export async function cancelDocumentProcessing(
   const job = await getActiveJobByRunId(previousRunId)
   if (job) {
     const error = 'Cancelled by user'
-    await updateJobStatus(job.id, 'failed', {
+    const updated = await updateJobStatus(job.id, 'failed', {
       error,
       completedAt: new Date(),
     })
-    emitJobFailed(job.id, documentId, doc.documentTypeId, error, job.batchId)
+    if (updated) {
+      emitJobFailed(job.id, documentId, doc.documentTypeId, error, job.batchId)
+    }
   }
   return doc
 }

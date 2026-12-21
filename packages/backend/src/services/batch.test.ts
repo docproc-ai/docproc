@@ -44,6 +44,7 @@ import { triggerWebhookAsync } from '../lib/webhooks'
 import {
   emitBatchCompleted,
   emitBatchFailed,
+  emitJobCompleted,
   emitJobFailed,
   emitJobStarted,
 } from '../lib/websocket'
@@ -68,7 +69,7 @@ beforeEach(() => {
   })
   vi.mocked(updateJobStatus).mockImplementation(async (id, status) => {
     calls.push(`status:${id}:${status}`)
-    return undefined
+    return asAny({ id })
   })
   vi.mocked(emitJobStarted).mockImplementation((id) => {
     calls.push(`started:${id}`)
@@ -119,6 +120,20 @@ describe('processBatchInBackground', () => {
     expect(emitJobStarted).not.toHaveBeenCalledWith('j1', 'd1', 't1', 'b1')
     expect(emitJobStarted).toHaveBeenCalledWith('j2', 'd2', 't1', 'b1')
     expect(processAndSaveDocument).toHaveBeenCalledTimes(1)
+  })
+
+  it('cancelled batch job finishing discarded emits no job:completed', async () => {
+    vi.mocked(claimForProcessing).mockResolvedValue(
+      asAny({ runId: 'r', unapproved: false, document: {} }),
+    )
+    vi.mocked(updateJobStatus).mockImplementation(async (id, status) =>
+      status === 'processing' ? asAny({ id }) : undefined,
+    )
+    vi.mocked(processAndSaveDocument).mockResolvedValue(
+      asAny({ data: {}, document: {}, discarded: true }),
+    )
+    await processBatchInBackground('b1', 't1', ['d1'], undefined, 1)
+    expect(emitJobCompleted).not.toHaveBeenCalled()
   })
 
   it('passes unapprove to the claim and fires document.unapproved once', async () => {

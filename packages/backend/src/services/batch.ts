@@ -82,11 +82,13 @@ export async function processBatchInBackground(
             console.error(`[batch] claim failed for ${documentId}:`, error)
           }
           failed++
-          await updateJobStatus(jobId, 'failed', {
+          const updated = await updateJobStatus(jobId, 'failed', {
             error: message,
             completedAt: new Date(),
           })
-          emitJobFailed(jobId, documentId, documentTypeId, message, batchId)
+          if (updated) {
+            emitJobFailed(jobId, documentId, documentTypeId, message, batchId)
+          }
           await updateBatchProgress(batchId, completed, failed + skipped)
           emitBatchProgress(
             batchId,
@@ -105,11 +107,11 @@ export async function processBatchInBackground(
           )
         }
 
-        await updateJobStatus(jobId, 'processing', {
+        const started = await updateJobStatus(jobId, 'processing', {
           startedAt: new Date(),
           runId: claim.runId,
         })
-        emitJobStarted(jobId, documentId, documentTypeId, batchId)
+        if (started) emitJobStarted(jobId, documentId, documentTypeId, batchId)
         return { runId: claim.runId }
       },
       async (_completedCount, total, documentId, error, discarded) => {
@@ -118,24 +120,28 @@ export async function processBatchInBackground(
 
         if (error) {
           failed++
-          await updateJobStatus(jobId, 'failed', {
+          const updated = await updateJobStatus(jobId, 'failed', {
             error: error.message,
             completedAt: new Date(),
           })
-          emitJobFailed(
-            jobId,
-            documentId,
-            documentTypeId,
-            error.message,
-            batchId,
-          )
+          if (updated) {
+            emitJobFailed(
+              jobId,
+              documentId,
+              documentTypeId,
+              error.message,
+              batchId,
+            )
+          }
         } else {
           completed++
-          await updateJobStatus(jobId, 'completed', {
+          const updated = await updateJobStatus(jobId, 'completed', {
             completedAt: new Date(),
             ...(discarded && { note: DISCARDED_NOTE }),
           })
-          emitJobCompleted(jobId, documentId, documentTypeId, batchId)
+          if (updated) {
+            emitJobCompleted(jobId, documentId, documentTypeId, batchId)
+          }
         }
 
         await updateBatchProgress(batchId, completed, failed + skipped)

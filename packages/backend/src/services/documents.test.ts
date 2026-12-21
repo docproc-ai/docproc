@@ -47,7 +47,7 @@ import {
 } from '../lib/db/job-operations'
 import { processAndSaveDocument } from '../lib/processing'
 import { triggerWebhook, triggerWebhookAsync } from '../lib/webhooks'
-import { emitJobFailed } from '../lib/websocket'
+import { emitJobCompleted, emitJobFailed } from '../lib/websocket'
 import { storage } from '../storage'
 import {
   bulkUpdateStatusWithWebhooks,
@@ -63,6 +63,7 @@ const asAny = (v: unknown) => v as any
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.mocked(updateJobStatus).mockResolvedValue(asAny({}))
 })
 
 describe('updateDocumentWithWebhooks', () => {
@@ -427,6 +428,22 @@ describe('startSingleDocumentProcessing', () => {
     expect(emitJobFailed).toHaveBeenCalledWith('j1', 'd1', 't1', 'boom')
     expect(releaseRun).toHaveBeenCalledWith('d1', 'r1')
     errSpy.mockRestore()
+  })
+
+  it('cancelled run finishing discarded does not overwrite the failure or emit job:completed', async () => {
+    claim.mockResolvedValue(claimed())
+    vi.mocked(createJob).mockResolvedValue(asAny({ id: 'j1' }))
+    // The job was already failed by cancel: the guard reports "not updated".
+    vi.mocked(updateJobStatus).mockImplementation(async (_id, status) =>
+      status === 'processing' ? asAny({}) : undefined,
+    )
+    vi.mocked(processAndSaveDocument).mockResolvedValue(
+      asAny({ data: {}, document: { status: 'pending' }, discarded: true }),
+    )
+    const { done } = await startSingleDocumentProcessing('d1', {})
+    await done
+    expect(emitJobCompleted).not.toHaveBeenCalled()
+    expect(emitJobFailed).not.toHaveBeenCalled()
   })
 
   it('discarded → job completed with a note, extractedData is the saved doc', async () => {
