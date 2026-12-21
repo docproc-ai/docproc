@@ -1,4 +1,4 @@
-import { claimForProcessing, releaseRun } from '../lib/db/document-status'
+import { claimForProcessing } from '../lib/db/document-status'
 import {
   DISCARDED_NOTE,
   getBatchWithJobs,
@@ -45,7 +45,6 @@ export async function processBatchInBackground(
       jobs.filter((j) => j.documentId).map((j) => [j.documentId, j.id]),
     )
 
-    const runIds = new Map<string, string>()
     let completed = 0
     let failed = 0
     let skipped = 0
@@ -75,19 +74,19 @@ export async function processBatchInBackground(
         try {
           claim = await claimForProcessing(documentId, { unapprove })
         } catch (error) {
-          if (!(error instanceof ServiceError)) throw error
+          const message =
+            error instanceof ServiceError
+              ? error.message
+              : 'Failed to start processing'
+          if (!(error instanceof ServiceError)) {
+            console.error(`[batch] claim failed for ${documentId}:`, error)
+          }
           failed++
           await updateJobStatus(jobId, 'failed', {
-            error: error.message,
+            error: message,
             completedAt: new Date(),
           })
-          emitJobFailed(
-            jobId,
-            documentId,
-            documentTypeId,
-            error.message,
-            batchId,
-          )
+          emitJobFailed(jobId, documentId, documentTypeId, message, batchId)
           await updateBatchProgress(batchId, completed, failed + skipped)
           emitBatchProgress(
             batchId,
@@ -105,7 +104,6 @@ export async function processBatchInBackground(
             'document.unapproved',
           )
         }
-        runIds.set(documentId, claim.runId)
 
         await updateJobStatus(jobId, 'processing', {
           startedAt: new Date(),
@@ -119,8 +117,6 @@ export async function processBatchInBackground(
         if (!jobId) return
 
         if (error) {
-          const runId = runIds.get(documentId)
-          if (runId) await releaseRun(documentId, runId)
           failed++
           await updateJobStatus(jobId, 'failed', {
             error: error.message,

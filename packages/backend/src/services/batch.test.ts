@@ -41,7 +41,12 @@ import {
 } from '../lib/db/job-operations'
 import { processAndSaveDocument } from '../lib/processing/processor'
 import { triggerWebhookAsync } from '../lib/webhooks'
-import { emitJobFailed, emitJobStarted } from '../lib/websocket'
+import {
+  emitBatchCompleted,
+  emitBatchFailed,
+  emitJobFailed,
+  emitJobStarted,
+} from '../lib/websocket'
 import { processBatchInBackground } from './batch'
 import { ServiceError } from './errors'
 
@@ -162,5 +167,43 @@ describe('processBatchInBackground', () => {
         note: 'discarded: document approved, cancelled or superseded during extraction',
       }),
     )
+  })
+
+  it('last document failing is counted and job:failed precedes batch:completed', async () => {
+    vi.mocked(claimForProcessing).mockResolvedValue(
+      asAny({ runId: 'r1', unapproved: false, document: {} }),
+    )
+    vi.mocked(processAndSaveDocument).mockRejectedValue(new Error('boom'))
+    // slow release proves completion waits for it
+    vi.mocked(releaseRun).mockImplementation(async () => {
+      await new Promise((r) => setTimeout(r, 20))
+    })
+    vi.mocked(emitJobFailed).mockImplementation((id) => {
+      calls.push(`failed:${id}`)
+    })
+    vi.mocked(emitBatchCompleted).mockImplementation(
+      (_b, _t, completed, failed) => {
+        calls.push(`batchCompleted:${completed}/${failed}`)
+      },
+    )
+    await processBatchInBackground('b1', 't1', ['d1'], undefined, 1)
+    expect(calls.slice(-2)).toEqual(['failed:j1', 'batchCompleted:0/1'])
+  })
+
+  it('non-ServiceError claim failure fails that job and the batch continues', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.mocked(claimForProcessing).mockImplementation(async (id) => {
+      if (id === 'd1') throw new Error('db down')
+      return asAny({ runId: 'r2', unapproved: false, document: {} })
+    })
+    await processBatchInBackground('b1', 't1', ['d1', 'd2'], undefined, 1)
+    expect(updateJobStatus).toHaveBeenCalledWith(
+      'j1',
+      'failed',
+      expect.objectContaining({ error: 'Failed to start processing' }),
+    )
+    expect(processAndSaveDocument).toHaveBeenCalledTimes(1)
+    expect(emitBatchFailed).not.toHaveBeenCalled()
+    errSpy.mockRestore()
   })
 })

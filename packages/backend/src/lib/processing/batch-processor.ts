@@ -1,4 +1,5 @@
 import pLimit from 'p-limit'
+import { releaseRun } from '../db/document-status'
 import { processAndSaveDocument } from './processor'
 import type { ProcessingOptions } from './shared'
 
@@ -10,7 +11,7 @@ export type BatchProgressCallback = (
   documentId: string,
   error?: Error,
   discarded?: boolean,
-) => void
+) => void | Promise<void>
 
 export interface BatchResult {
   completed: string[]
@@ -57,30 +58,45 @@ export async function processDocumentBatch(
       }
       const { runId } = ticket
 
+      let outcome: { discarded: boolean } | { error: Error }
       try {
         const { discarded } = await processAndSaveDocument(documentId, {
           ...options,
           runId,
         })
+        outcome = { discarded }
+      } catch (error) {
+        // Free the marker before reporting so a retry isn't blocked
+        try {
+          await releaseRun(documentId, runId)
+        } catch (releaseError) {
+          console.error(
+            `[processing] failed to release run for ${documentId}:`,
+            releaseError,
+          )
+        }
+        outcome = {
+          error: error instanceof Error ? error : new Error('Unknown error'),
+        }
+      }
+
+      completedCount++
+      if ('error' in outcome) {
+        results.failed.push({ documentId, error: outcome.error.message })
+        await onProgress?.(
+          completedCount,
+          documentIds.length,
+          documentId,
+          outcome.error,
+        )
+      } else {
         results.completed.push(documentId)
-        completedCount++
-        onProgress?.(
+        await onProgress?.(
           completedCount,
           documentIds.length,
           documentId,
           undefined,
-          discarded,
-        )
-      } catch (error) {
-        const errorMessage =
-          error instanceof Error ? error.message : 'Unknown error'
-        results.failed.push({ documentId, error: errorMessage })
-        completedCount++
-        onProgress?.(
-          completedCount,
-          documentIds.length,
-          documentId,
-          error as Error,
+          outcome.discarded,
         )
       }
     }),

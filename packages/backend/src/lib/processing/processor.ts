@@ -20,8 +20,8 @@ import {
   type ValidationResult,
 } from './shared'
 
-/** Abort AI calls just before a run's marker would be considered stale. */
-const aiSignal = () => AbortSignal.timeout(PROCESSING_STALE_MS - 60_000)
+/** One deadline per run, ending just before its marker would be considered stale. */
+const runDeadline = () => AbortSignal.timeout(PROCESSING_STALE_MS - 60_000)
 
 // Initialize OpenRouter client (for non-streaming)
 const openrouter = new OpenRouter({
@@ -78,6 +78,7 @@ export async function validateDocument(
   fileBuffer: Buffer,
   filename: string,
   modelName: string,
+  signal: AbortSignal = runDeadline(),
 ): Promise<ValidationResult> {
   // Skip validation if no instructions provided
   if (!validationInstructions?.trim()) {
@@ -120,7 +121,7 @@ Output ONLY valid JSON. No explanatory text.`,
         ],
         stream: false,
       },
-      { signal: aiSignal() },
+      { signal },
     )
 
     const messageContent = result.choices[0]?.message?.content
@@ -131,6 +132,8 @@ Output ONLY valid JSON. No explanatory text.`,
 
     return validationResult
   } catch (error) {
+    // A run that hit its deadline must stop, not proceed to extraction
+    if (signal.aborted) throw error
     console.error('Validation failed:', error)
     // On validation error, allow processing to continue
     return {
@@ -145,9 +148,14 @@ Output ONLY valid JSON. No explanatory text.`,
  */
 export async function processDocument(
   documentId: string,
-  options: ProcessingOptions & { runId: string },
-): Promise<ProcessingResult> {
-  const { skipValidation = false, overrideModel, runId } = options
+  options: ProcessingOptions & { runId: string; signal?: AbortSignal },
+): Promise<ProcessingResult & { discardedRejection?: DocumentSelect | null }> {
+  const {
+    skipValidation = false,
+    overrideModel,
+    runId,
+    signal = runDeadline(),
+  } = options
 
   // Get the document
   const doc = await getDocument(documentId)
@@ -175,6 +183,7 @@ export async function processDocument(
       fileBuffer,
       doc.filename,
       modelName,
+      signal,
     )
 
     if (!validation.isValid) {
@@ -186,6 +195,7 @@ export async function processDocument(
       })
       if (!rejection.changed) {
         console.warn(`[processing] result discarded for ${documentId}`)
+        return { data: {}, validation, discardedRejection: rejection.document }
       }
 
       throw new Error(
@@ -217,7 +227,7 @@ export async function processDocument(
       ],
       stream: false,
     },
-    { signal: aiSignal() },
+    { signal },
   )
 
   // Parse the response
@@ -265,7 +275,13 @@ export async function processAndSaveDocument(
     throw new Error('Document type not found')
   }
 
-  const { data, validation } = await processDocument(documentId, options)
+  const { data, validation, discardedRejection } = await processDocument(
+    documentId,
+    { ...options, signal: runDeadline() },
+  )
+  if (discardedRejection !== undefined) {
+    return { data, document: discardedRejection, discarded: true }
+  }
 
   // Generate slug if document doesn't have one and document type has a pattern
   let slug: string | null = null

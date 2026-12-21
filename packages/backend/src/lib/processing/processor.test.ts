@@ -119,4 +119,62 @@ describe('processAndSaveDocument', () => {
       signal: expect.any(AbortSignal),
     })
   })
+
+  it('a discarded validation rejection returns discarded instead of throwing', async () => {
+    vi.mocked(getDocumentType).mockResolvedValue(
+      asAny({
+        id: 't1',
+        schema: {},
+        modelName: 'm',
+        validationInstructions: 'x',
+      }),
+    )
+    send.mockResolvedValue(reply('{"isValid":false,"reason":"nope"}'))
+    const current = asAny({ id: 'd1', status: 'approved' })
+    save.mockResolvedValue({ changed: false, document: current })
+    const res = await processAndSaveDocument('d1', { runId: 'r1' })
+    expect(res.discarded).toBe(true)
+    expect(res.document).toBe(current)
+    expect(triggerWebhookAsync).not.toHaveBeenCalled()
+  })
+
+  it('validation and extraction share one deadline signal', async () => {
+    vi.mocked(getDocumentType).mockResolvedValue(
+      asAny({
+        id: 't1',
+        schema: {},
+        modelName: 'm',
+        validationInstructions: 'x',
+      }),
+    )
+    send
+      .mockResolvedValueOnce(reply('{"isValid":true}'))
+      .mockResolvedValueOnce(reply('{"a":1}'))
+    save.mockResolvedValue({ changed: true, document: asAny({}) })
+    await processAndSaveDocument('d1', { runId: 'r1' })
+    expect(send).toHaveBeenCalledTimes(2)
+    expect(send.mock.calls[0][1].signal).toBeInstanceOf(AbortSignal)
+    expect(send.mock.calls[0][1].signal).toBe(send.mock.calls[1][1].signal)
+  })
+
+  it('an aborted validation call fails the run instead of proceeding', async () => {
+    vi.mocked(getDocumentType).mockResolvedValue(
+      asAny({
+        id: 't1',
+        schema: {},
+        modelName: 'm',
+        validationInstructions: 'x',
+      }),
+    )
+    send.mockImplementation(async (_req, opts) => {
+      // simulate the deadline having fired
+      Object.defineProperty(opts.signal, 'aborted', { value: true })
+      throw new Error('aborted')
+    })
+    await expect(processAndSaveDocument('d1', { runId: 'r1' })).rejects.toThrow(
+      'aborted',
+    )
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(save).not.toHaveBeenCalled()
+  })
 })
