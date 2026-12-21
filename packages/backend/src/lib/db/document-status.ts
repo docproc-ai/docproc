@@ -6,7 +6,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { and, eq, isNull, ne, or, type SQL, sql } from 'drizzle-orm'
+import { and, eq, isNull, or, type SQL, sql } from 'drizzle-orm'
 import { db } from '../../db'
 import type { DocumentInsert, DocumentSelect } from '../../db/schema/app'
 import { document } from '../../db/schema/app'
@@ -30,6 +30,10 @@ const markerIsFreeOrStale = () =>
     sql`${document.processingStartedAt} < now() - (${PROCESSING_STALE_MS} * interval '1 millisecond')`,
   ) as SQL
 
+/** NULL-safe: a NULL status counts as "not approved". */
+const statusNot = (s: DocumentStatus) =>
+  sql`${document.status} IS DISTINCT FROM ${s}`
+
 async function readDocument(id: string): Promise<DocumentSelect | null> {
   const [row] = await db.select().from(document).where(eq(document.id, id))
   return row ?? null
@@ -47,7 +51,7 @@ export async function transitionDocument(
   const { clearMarker, ...values } = set
   const conditions: (SQL | undefined)[] = [eq(document.id, id)]
   if (guard.statusIs) conditions.push(eq(document.status, guard.statusIs))
-  if (guard.statusNot) conditions.push(ne(document.status, guard.statusNot))
+  if (guard.statusNot) conditions.push(statusNot(guard.statusNot))
 
   const [row] = await db
     .update(document)
@@ -74,7 +78,7 @@ export async function claimForProcessing(
   const runId = randomUUID()
   const marker = { processingRunId: runId, processingStartedAt: sql`now()` }
 
-  if (opts.unapprove) {
+  const tryUnapprove = async () => {
     const [row] = await db
       .update(document)
       .set({ ...marker, status: 'processed' })
@@ -86,6 +90,11 @@ export async function claimForProcessing(
         ),
       )
       .returning()
+    return row
+  }
+
+  if (opts.unapprove) {
+    const row = await tryUnapprove()
     if (row) return { runId, unapproved: true, document: row }
   }
 
@@ -93,18 +102,21 @@ export async function claimForProcessing(
     .update(document)
     .set(marker)
     .where(
-      and(
-        eq(document.id, id),
-        or(isNull(document.status), ne(document.status, 'approved')),
-        markerIsFreeOrStale(),
-      ),
+      and(eq(document.id, id), statusNot('approved'), markerIsFreeOrStale()),
     )
     .returning()
   if (row) return { runId, unapproved: false, document: row }
 
   const current = await readDocument(id)
   if (!current) throw new ServiceError('not_found', 'Document not found')
-  if (current.status === 'approved' && !opts.unapprove) {
+  if (current.status === 'approved' && opts.unapprove) {
+    // Approved between our two UPDATEs: retry the unapprove once.
+    const row = await tryUnapprove()
+    if (row) return { runId, unapproved: true, document: row }
+    const again = await readDocument(id)
+    if (!again) throw new ServiceError('not_found', 'Document not found')
+    if (again.status !== 'approved') return claimForProcessing(id, opts)
+  } else if (current.status === 'approved') {
     throw new ServiceError(
       'conflict',
       'Document is approved. Reprocess with unapprove to re-extract; downstream systems will receive document.unapproved.',
@@ -131,7 +143,7 @@ export async function saveRunResult(
     .where(
       and(
         eq(document.id, id),
-        ne(document.status, 'approved'),
+        statusNot('approved'),
         eq(document.processingRunId, runId),
       ),
     )

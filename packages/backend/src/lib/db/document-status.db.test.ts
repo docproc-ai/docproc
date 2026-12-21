@@ -103,6 +103,7 @@ describe.skipIf(!TEST_DB)('document status primitives (Postgres)', () => {
       transitionDocument(id, { statusNot: 'approved' }, { status: 'approved' }),
     ])
     expect(results.filter((r) => r.changed)).toHaveLength(1)
+    expect((await load(id)).status).toBe('approved')
   })
 
   it('statusIs guard only matches the expected status', async () => {
@@ -220,6 +221,50 @@ describe.skipIf(!TEST_DB)('document status primitives (Postgres)', () => {
     expect((await load(id)).processingRunId).toBe(second.runId)
     await releaseRun(id, second.runId)
     expect((await load(id)).processingRunId).toBeNull()
+  })
+
+  it('two concurrent claims: exactly one wins, the other conflicts', async () => {
+    const id = await newDoc('pending')
+    const results = await Promise.allSettled([
+      claimForProcessing(id),
+      claimForProcessing(id),
+    ])
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1)
+    const rejected = results.find((r) => r.status === 'rejected') as
+      | PromiseRejectedResult
+      | undefined
+    expect(rejected?.reason.code).toBe('conflict')
+    expect(rejected?.reason.message).toContain('already running')
+  })
+
+  it('unapprove on an approved doc with a fresh marker conflicts', async () => {
+    const id = await newDoc('approved')
+    await db.execute(
+      sql`update document set processing_run_id = gen_random_uuid(), processing_started_at = now() where id = ${id}`,
+    )
+    const err = await claimForProcessing(id, { unapprove: true }).catch(
+      (e) => e,
+    )
+    expect(err.code).toBe('conflict')
+    expect(err.message).toContain('already running')
+    expect((await load(id)).status).toBe('approved')
+  })
+
+  it('a NULL-status document can be claimed and its result saved', async () => {
+    const id = await newDoc('pending')
+    await db.execute(sql`update document set status = null where id = ${id}`)
+    const { runId } = await claimForProcessing(id)
+    const res = await saveRunResult(id, runId, { status: 'processed' })
+    expect(res.changed).toBe(true)
+    expect((await load(id)).status).toBe('processed')
+    const id2 = await newDoc('pending')
+    await db.execute(sql`update document set status = null where id = ${id2}`)
+    const t = await transitionDocument(
+      id2,
+      { statusNot: 'approved' },
+      { status: 'approved' },
+    )
+    expect(t.changed).toBe(true)
   })
 
   it('isProcessingActive reflects marker freshness', () => {
