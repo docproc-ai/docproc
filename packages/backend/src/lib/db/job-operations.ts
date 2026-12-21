@@ -13,6 +13,10 @@ export interface JobProgress {
   partialData?: unknown
 }
 
+/** Job note when an extraction finished but its result was not saved. */
+export const DISCARDED_NOTE =
+  'discarded: document approved, cancelled or superseded during extraction'
+
 export interface Job {
   id: string
   documentId: string

@@ -9,6 +9,7 @@ export type BatchProgressCallback = (
   total: number,
   documentId: string,
   error?: Error,
+  discarded?: boolean,
 ) => void
 
 export interface BatchResult {
@@ -57,10 +58,19 @@ export async function processDocumentBatch(
       const { runId } = ticket
 
       try {
-        await processAndSaveDocument(documentId, { ...options, runId })
+        const { discarded } = await processAndSaveDocument(documentId, {
+          ...options,
+          runId,
+        })
         results.completed.push(documentId)
         completedCount++
-        onProgress?.(completedCount, documentIds.length, documentId)
+        onProgress?.(
+          completedCount,
+          documentIds.length,
+          documentId,
+          undefined,
+          discarded,
+        )
       } catch (error) {
         const errorMessage =
           error instanceof Error ? error.message : 'Unknown error'

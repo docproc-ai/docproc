@@ -21,6 +21,7 @@ import type { DocumentTypeSelect } from '../lib/db/document-type-operations'
 import {
   createBatch,
   createJob,
+  DISCARDED_NOTE,
   updateJobStatus,
 } from '../lib/db/job-operations'
 import { processAndSaveDocument } from '../lib/processing'
@@ -33,9 +34,6 @@ import {
 import { storage } from '../storage'
 import { processBatchInBackground } from './batch'
 import { ServiceError } from './errors'
-
-const DISCARDED_NOTE =
-  'discarded: document approved, cancelled or superseded during extraction'
 
 export type UploadFile = { name: string; type: string; buffer: Buffer }
 

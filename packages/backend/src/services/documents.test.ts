@@ -10,6 +10,8 @@ vi.mock('../lib/db/document-status', () => ({
   releaseRun: vi.fn(),
 }))
 vi.mock('../lib/db/job-operations', () => ({
+  DISCARDED_NOTE:
+    'discarded: document approved, cancelled or superseded during extraction',
   createBatch: vi.fn(),
   createJob: vi.fn(),
   updateJobStatus: vi.fn(),

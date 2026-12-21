@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const calls = vi.hoisted(() => [] as string[])
 
 vi.mock('../lib/db/job-operations', () => ({
+  DISCARDED_NOTE:
+    'discarded: document approved, cancelled or superseded during extraction',
   getBatchWithJobs: vi.fn(),
   getJob: vi.fn(),
   getJobsByBatchId: vi.fn(),
@@ -143,5 +145,22 @@ describe('processBatchInBackground', () => {
     vi.mocked(processAndSaveDocument).mockRejectedValue(new Error('boom'))
     await processBatchInBackground('b1', 't1', ['d1'], undefined, 1)
     expect(releaseRun).toHaveBeenCalledWith('d1', 'r9')
+  })
+
+  it('discarded result → job completed with the discard note', async () => {
+    vi.mocked(claimForProcessing).mockResolvedValue(
+      asAny({ runId: 'r1', unapproved: false, document: {} }),
+    )
+    vi.mocked(processAndSaveDocument).mockResolvedValue(
+      asAny({ data: {}, document: {}, discarded: true }),
+    )
+    await processBatchInBackground('b1', 't1', ['d1'], undefined, 1)
+    expect(updateJobStatus).toHaveBeenCalledWith(
+      'j1',
+      'completed',
+      expect.objectContaining({
+        note: 'discarded: document approved, cancelled or superseded during extraction',
+      }),
+    )
   })
 })

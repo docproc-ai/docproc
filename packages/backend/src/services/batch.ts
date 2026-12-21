@@ -1,5 +1,6 @@
 import { claimForProcessing, releaseRun } from '../lib/db/document-status'
 import {
+  DISCARDED_NOTE,
   getBatchWithJobs,
   getJob,
   getJobsByBatchId,
@@ -113,7 +114,7 @@ export async function processBatchInBackground(
         emitJobStarted(jobId, documentId, documentTypeId, batchId)
         return { runId: claim.runId }
       },
-      async (_completedCount, total, documentId, error) => {
+      async (_completedCount, total, documentId, error, discarded) => {
         const jobId = jobMap.get(documentId)
         if (!jobId) return
 
@@ -134,7 +135,10 @@ export async function processBatchInBackground(
           )
         } else {
           completed++
-          await updateJobStatus(jobId, 'completed', { completedAt: new Date() })
+          await updateJobStatus(jobId, 'completed', {
+            completedAt: new Date(),
+            ...(discarded && { note: DISCARDED_NOTE }),
+          })
           emitJobCompleted(jobId, documentId, documentTypeId, batchId)
         }
 
