@@ -340,7 +340,7 @@ export function registerWriteTools(
             `extractedData does not match the schema; nothing was saved:\n${errors.join('\n')}`,
           )
         }
-        const updated = await updateDocumentWithWebhooks(doc, {
+        const { document: updated } = await updateDocumentWithWebhooks(doc, {
           extractedData,
           updatedBy: caller.id,
         })
@@ -381,11 +381,13 @@ export function registerWriteTools(
         for (const ref of documents) {
           const doc = await getDocumentBySlugOrId(ref)
           const saved = doc
-            ? await updateDocumentWithWebhooks(doc, {
-                status,
-                rejectionReason,
-                updatedBy: caller.id,
-              })
+            ? (
+                await updateDocumentWithWebhooks(doc, {
+                  status,
+                  rejectionReason,
+                  updatedBy: caller.id,
+                })
+              ).document
             : null
           if (saved) updated.push(saved.id)
           else notFound.push(ref)

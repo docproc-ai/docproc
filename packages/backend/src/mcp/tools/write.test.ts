@@ -331,7 +331,10 @@ describe('write tools', () => {
     })
 
     it('saves valid data with updatedBy', async () => {
-      update.mockResolvedValue({ ...DOC, extractedData: { total: 3 } } as never)
+      update.mockResolvedValue({
+        document: { ...DOC, extractedData: { total: 3 } },
+        changed: true,
+      } as never)
       const res = await call('update_document_data', {
         document: 'doc-1',
         extractedData: { total: 3 },
@@ -357,7 +360,10 @@ describe('write tools', () => {
             properties: { total: { type: 'number' } },
           },
         } as never)
-        update.mockResolvedValue({ ...DOC } as never)
+        update.mockResolvedValue({
+          document: { ...DOC },
+          changed: true,
+        } as never)
         const bad = await call('update_document_data', {
           document: 'doc-1',
           extractedData: { total: 'x' },
@@ -389,7 +395,10 @@ describe('write tools', () => {
             properties: { due: { type: 'string', format: 'date' } },
           },
         } as never)
-        update.mockResolvedValue({ ...DOC } as never)
+        update.mockResolvedValue({
+          document: { ...DOC },
+          changed: true,
+        } as never)
         const warn = vi.spyOn(console, 'warn')
         try {
           const bad = await call('update_document_data', {
@@ -432,7 +441,9 @@ describe('write tools', () => {
       getDoc.mockImplementation(
         async (r) => ({ ...DOC, id: String(r) }) as never,
       )
-      update.mockImplementation(async (d) => d as never)
+      update.mockImplementation(
+        async (d) => ({ document: d, changed: true }) as never,
+      )
       const res = await call('set_document_status', {
         documents: ['a', 'b'],
         status: 'approved',
@@ -449,7 +460,9 @@ describe('write tools', () => {
     })
 
     it('passes the rejection reason', async () => {
-      update.mockImplementation(async (d) => d as never)
+      update.mockImplementation(
+        async (d) => ({ document: d, changed: true }) as never,
+      )
       await call('set_document_status', {
         documents: ['a'],
         status: 'rejected',
@@ -462,7 +475,9 @@ describe('write tools', () => {
     })
 
     it('leaves rejectionReason untouched when omitted', async () => {
-      update.mockImplementation(async (d) => d as never)
+      update.mockImplementation(
+        async (d) => ({ document: d, changed: true }) as never,
+      )
       await call('set_document_status', {
         documents: ['a'],
         status: 'rejected',
@@ -484,7 +499,9 @@ describe('write tools', () => {
       getDoc.mockImplementation(async (r) =>
         r === 'a' ? (DOC as never) : null,
       )
-      update.mockImplementation(async (d) => d as never)
+      update.mockImplementation(
+        async (d) => ({ document: d, changed: true }) as never,
+      )
       const res = await call('set_document_status', {
         documents: ['a', 'zzz'],
         status: 'approved',

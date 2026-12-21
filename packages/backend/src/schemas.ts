@@ -78,7 +78,7 @@ export const updateDocumentRequest = z.object({
 })
 
 export const bulkStatusUpdateRequest = z.object({
-  documentIds: z.array(z.uuid()).min(1),
+  documentIds: z.array(z.uuid()).min(1).max(100),
   status: documentStatusEnum,
 })
 

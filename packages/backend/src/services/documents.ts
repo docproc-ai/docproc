@@ -3,13 +3,15 @@
  * Transport-agnostic: throw ServiceError, return plain data.
  */
 
+import pLimit from 'p-limit'
 import {
   createDocument,
   type DocumentSelect,
+  type DocumentStatus,
   getDocument,
   type UpdateDocumentData,
-  updateDocument,
 } from '../lib/db/document-operations'
+import { type StatusGuard, transitionDocument } from '../lib/db/document-status'
 import type { DocumentTypeSelect } from '../lib/db/document-type-operations'
 import {
   createBatch,
@@ -155,22 +157,109 @@ export async function uploadDocuments(
   }
 }
 
+type WebhookEvent = 'document.approved' | 'document.unapproved'
+
+type UpdateOutcome = {
+  document: DocumentSelect | null
+  changed: boolean
+  event?: WebhookEvent
+}
+
+/**
+ * Apply an edit through one conditional UPDATE. The status guard decides the
+ * outcome, so concurrent callers can't both "win" and webhooks fire only for
+ * the call that really changed the row.
+ */
+async function applyUpdate(
+  doc: DocumentSelect,
+  data: UpdateDocumentData,
+): Promise<UpdateOutcome> {
+  const { status, updatedBy, ...edits } = data
+  const hasEdits = Object.values(edits).some((v) => v !== undefined)
+
+  const set: Parameters<typeof transitionDocument>[2] = {
+    ...edits,
+    updatedAt: new Date(),
+  }
+  if (updatedBy !== undefined) set.updatedBy = updatedBy
+  // Hand-entered data cancels any in-flight extraction.
+  if (data.extractedData !== undefined) set.clearMarker = true
+
+  if (status === undefined) {
+    const { changed, document } = await transitionDocument(doc.id, {}, set)
+    return { document, changed }
+  }
+
+  set.status = status
+  let guard: StatusGuard
+  let event: WebhookEvent | undefined
+  if (status === 'approved') {
+    guard = { statusNot: 'approved' }
+    event = 'document.approved'
+    set.clearMarker = true
+  } else if (doc.status === 'approved') {
+    guard = { statusIs: 'approved' }
+    event = 'document.unapproved'
+  } else {
+    guard = { statusNot: 'approved' }
+  }
+
+  const { changed, document } = await transitionDocument(doc.id, guard, set)
+  if (!changed && document && hasEdits) {
+    throw new ServiceError(
+      'conflict',
+      'Document status changed while you were editing; reload and try again',
+    )
+  }
+  return { document, changed, event: changed ? event : undefined }
+}
+
 export async function updateDocumentWithWebhooks(
   doc: DocumentSelect,
   data: UpdateDocumentData,
-): Promise<DocumentSelect | null> {
-  const result = await updateDocument(doc.id, data)
-  if (!result) return null
+): Promise<{ document: DocumentSelect | null; changed: boolean }> {
+  const { document, changed, event } = await applyUpdate(doc, data)
+  if (event && document) {
+    triggerWebhookAsync(doc.documentTypeId, document, event)
+  }
+  return { document, changed }
+}
 
-  if (data.status && data.status !== doc.status) {
-    if (data.status === 'approved') {
-      triggerWebhookAsync(doc.documentTypeId, result, 'document.approved')
-    } else if (doc.status === 'approved') {
-      triggerWebhookAsync(doc.documentTypeId, result, 'document.unapproved')
+/**
+ * Set the status of many documents with the same transition and webhook rules
+ * as a single change. Returns the number of documents that actually changed.
+ */
+export async function bulkUpdateStatusWithWebhooks(
+  ids: string[],
+  status: DocumentStatus,
+  userId?: string,
+): Promise<number> {
+  const fire: Array<() => void> = []
+  let changedCount = 0
+
+  for (const id of ids) {
+    try {
+      const doc = await getDocument(id)
+      if (!doc) continue
+      const { document, changed, event } = await applyUpdate(doc, {
+        status,
+        updatedBy: userId,
+      })
+      if (!changed) continue
+      changedCount++
+      if (event && document) {
+        fire.push(() =>
+          triggerWebhookAsync(doc.documentTypeId, document, event),
+        )
+      }
+    } catch (error) {
+      console.error(`Bulk status update failed for document ${id}:`, error)
     }
   }
 
-  return result
+  const limit = pLimit(5)
+  await Promise.all(fire.map((f) => limit(async () => f())))
+  return changedCount
 }
 
 export async function startSingleDocumentProcessing(

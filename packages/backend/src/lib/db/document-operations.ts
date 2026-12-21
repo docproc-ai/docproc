@@ -242,31 +242,6 @@ export async function updateDocument(
 }
 
 /**
- * Bulk update document statuses
- */
-export async function bulkUpdateDocumentStatus(
-  documentIds: string[],
-  status: DocumentStatus,
-  updatedBy?: string | null,
-): Promise<number> {
-  if (documentIds.length === 0) return 0
-
-  const whereCondition = or(...documentIds.map((id) => eq(document.id, id)))
-  if (!whereCondition) return 0
-
-  await db
-    .update(document)
-    .set({
-      status,
-      updatedAt: new Date(),
-      updatedBy: updatedBy || null,
-    })
-    .where(whereCondition)
-
-  return documentIds.length
-}
-
-/**
  * Delete a document (file deletion must be handled separately)
  */
 export async function deleteDocument(id: string): Promise<void> {
