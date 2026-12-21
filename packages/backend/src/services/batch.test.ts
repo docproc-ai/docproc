@@ -1,0 +1,147 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const calls = vi.hoisted(() => [] as string[])
+
+vi.mock('../lib/db/job-operations', () => ({
+  getBatchWithJobs: vi.fn(),
+  getJob: vi.fn(),
+  getJobsByBatchId: vi.fn(),
+  updateBatchProgress: vi.fn(),
+  updateBatchStatus: vi.fn(),
+  updateJobStatus: vi.fn(),
+}))
+vi.mock('../lib/db/document-status', () => ({
+  claimForProcessing: vi.fn(),
+  releaseRun: vi.fn(),
+}))
+vi.mock('../lib/processing/processor', () => ({
+  processAndSaveDocument: vi.fn(),
+}))
+vi.mock('../lib/webhooks', () => ({ triggerWebhookAsync: vi.fn() }))
+vi.mock('../lib/db/document-type-operations', () => ({
+  getDocumentType: vi.fn(),
+}))
+vi.mock('../lib/websocket', () => ({
+  emitBatchCompleted: vi.fn(),
+  emitBatchFailed: vi.fn(),
+  emitBatchProgress: vi.fn(),
+  emitBatchStarted: vi.fn(),
+  emitJobCompleted: vi.fn(),
+  emitJobFailed: vi.fn(),
+  emitJobStarted: vi.fn(),
+}))
+
+import { claimForProcessing, releaseRun } from '../lib/db/document-status'
+import {
+  getJob,
+  getJobsByBatchId,
+  updateJobStatus,
+} from '../lib/db/job-operations'
+import { processAndSaveDocument } from '../lib/processing/processor'
+import { triggerWebhookAsync } from '../lib/webhooks'
+import { emitJobFailed, emitJobStarted } from '../lib/websocket'
+import { processBatchInBackground } from './batch'
+import { ServiceError } from './errors'
+
+// biome-ignore lint/suspicious/noExplicitAny: test fixtures
+const asAny = (v: unknown) => v as any
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  calls.length = 0
+  vi.mocked(getJobsByBatchId).mockResolvedValue(
+    asAny([
+      { id: 'j1', documentId: 'd1' },
+      { id: 'j2', documentId: 'd2' },
+    ]),
+  )
+  vi.mocked(getJob).mockImplementation(async (id) => {
+    calls.push(`getJob:${id}`)
+    return asAny({ id, status: 'pending' })
+  })
+  vi.mocked(updateJobStatus).mockImplementation(async (id, status) => {
+    calls.push(`status:${id}:${status}`)
+    return undefined
+  })
+  vi.mocked(emitJobStarted).mockImplementation((id) => {
+    calls.push(`started:${id}`)
+  })
+  vi.mocked(processAndSaveDocument).mockResolvedValue(
+    asAny({ data: {}, document: {}, discarded: false }),
+  )
+})
+
+describe('processBatchInBackground', () => {
+  it('orders cancelled check → claim → processing → job:started, and passes runId', async () => {
+    vi.mocked(claimForProcessing).mockImplementation(async (id) => {
+      calls.push(`claim:${id}`)
+      return asAny({ runId: `run-${id}`, unapproved: false, document: {} })
+    })
+    await processBatchInBackground('b1', 't1', ['d1'], undefined, 1)
+    expect(calls.slice(0, 4)).toEqual([
+      'getJob:j1',
+      'claim:d1',
+      'status:j1:processing',
+      'started:j1',
+    ])
+    expect(processAndSaveDocument).toHaveBeenCalledWith(
+      'd1',
+      expect.objectContaining({ runId: 'run-d1' }),
+    )
+  })
+
+  it('claim conflict → job failed, no job:started, batch continues', async () => {
+    vi.mocked(claimForProcessing).mockImplementation(async (id) => {
+      if (id === 'd1')
+        throw new ServiceError('conflict', 'Document is approved')
+      return asAny({ runId: 'run-d2', unapproved: false, document: {} })
+    })
+    await processBatchInBackground('b1', 't1', ['d1', 'd2'], undefined, 1)
+    expect(updateJobStatus).toHaveBeenCalledWith(
+      'j1',
+      'failed',
+      expect.objectContaining({ error: 'Document is approved' }),
+    )
+    expect(emitJobFailed).toHaveBeenCalledWith(
+      'j1',
+      'd1',
+      't1',
+      'Document is approved',
+      'b1',
+    )
+    expect(emitJobStarted).not.toHaveBeenCalledWith('j1', 'd1', 't1', 'b1')
+    expect(emitJobStarted).toHaveBeenCalledWith('j2', 'd2', 't1', 'b1')
+    expect(processAndSaveDocument).toHaveBeenCalledTimes(1)
+  })
+
+  it('passes unapprove to the claim and fires document.unapproved once', async () => {
+    vi.mocked(claimForProcessing).mockResolvedValue(
+      asAny({ runId: 'r', unapproved: true, document: { id: 'd1' } }),
+    )
+    await processBatchInBackground(
+      'b1',
+      't1',
+      ['d1'],
+      undefined,
+      1,
+      undefined,
+      true,
+    )
+    expect(claimForProcessing).toHaveBeenCalledWith('d1', { unapprove: true })
+    expect(triggerWebhookAsync).toHaveBeenCalledTimes(1)
+    expect(triggerWebhookAsync).toHaveBeenCalledWith(
+      't1',
+      { id: 'd1' },
+      'document.unapproved',
+    )
+  })
+
+  it('releases the run when processing throws', async () => {
+    vi.mocked(claimForProcessing).mockResolvedValue(
+      asAny({ runId: 'r9', unapproved: false, document: {} }),
+    )
+    vi.mocked(processAndSaveDocument).mockRejectedValue(new Error('boom'))
+    await processBatchInBackground('b1', 't1', ['d1'], undefined, 1)
+    expect(releaseRun).toHaveBeenCalledWith('d1', 'r9')
+  })
+})

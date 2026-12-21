@@ -243,6 +243,7 @@ describe('write tools', () => {
         done: Promise.resolve({
           extractedData: { total: 5 },
           status: 'processed',
+          discarded: false,
         }),
       })
       const res = await call('process_document', {
@@ -279,7 +280,7 @@ describe('write tools', () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
       startProc.mockResolvedValue({
         jobId: 'j1',
-        done: Promise.resolve({ extractedData: {} }),
+        done: Promise.resolve({ extractedData: {}, discarded: false }),
       })
       await call('process_document', { document: 'doc-1' })
       expect(vi.getTimerCount()).toBe(0)
@@ -309,7 +310,11 @@ describe('write tools', () => {
     it('passes through the status the document ended in', async () => {
       startProc.mockResolvedValue({
         jobId: 'j1',
-        done: Promise.resolve({ extractedData: { a: 1 }, status: 'approved' }),
+        done: Promise.resolve({
+          extractedData: { a: 1 },
+          status: 'approved',
+          discarded: false,
+        }),
       })
       const res = await call('process_document', { document: 'doc-1' })
       expect(JSON.parse(text(res))).toEqual({

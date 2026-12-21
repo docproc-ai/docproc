@@ -105,6 +105,10 @@ const processDocumentRoute = createRoute({
             documentId: z.string(),
             extractedData: z.any(),
             status: z.string().optional(),
+            discarded: z.boolean().openapi({
+              description:
+                'True when the result was not saved (document approved, cancelled or superseded during extraction); extractedData is then the saved data',
+            }),
           }),
         },
       },
@@ -115,6 +119,11 @@ const processDocumentRoute = createRoute({
     },
     404: {
       description: 'Not found',
+      content: { 'application/json': { schema: errorResponse } },
+    },
+    409: {
+      description:
+        'Conflict: document is approved (pass unapprove) or already being processed',
       content: { 'application/json': { schema: errorResponse } },
     },
     500: {
@@ -431,9 +440,10 @@ Remember: Output ONLY valid JSON that matches this schema. No explanatory text. 
       const { jobId, done } = await startSingleDocumentProcessing(documentId, {
         userId: user?.id,
         model: body?.model,
+        unapprove: body?.unapprove,
       })
       try {
-        const { extractedData, status } = await done
+        const { extractedData, status, discarded } = await done
         return c.json(
           {
             success: true,
@@ -441,6 +451,7 @@ Remember: Output ONLY valid JSON that matches this schema. No explanatory text. 
             documentId,
             extractedData,
             status,
+            discarded,
           },
           200,
         )
@@ -453,7 +464,11 @@ Remember: Output ONLY valid JSON that matches this schema. No explanatory text. 
       if (error instanceof ServiceError) {
         return c.json(
           { error: error.message },
-          error.code === 'not_found' ? 404 : 400,
+          error.code === 'not_found'
+            ? 404
+            : error.code === 'conflict'
+              ? 409
+              : 400,
         )
       }
       throw error
@@ -462,7 +477,8 @@ Remember: Output ONLY valid JSON that matches this schema. No explanatory text. 
 
   .openapi(createBatchRoute, async (c) => {
     try {
-      const { documentIds, webhookUrl, concurrency } = c.req.valid('json')
+      const { documentIds, webhookUrl, concurrency, unapprove } =
+        c.req.valid('json')
       const user = c.get('user')
 
       const documents = await Promise.all(
@@ -504,6 +520,8 @@ Remember: Output ONLY valid JSON that matches this schema. No explanatory text. 
         documentIds,
         webhookUrl,
         concurrency,
+        undefined,
+        unapprove,
       )
 
       return c.json(

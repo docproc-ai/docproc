@@ -6,6 +6,8 @@ vi.mock('../lib/db/document-operations', () => ({
 }))
 vi.mock('../lib/db/document-status', () => ({
   transitionDocument: vi.fn(),
+  claimForProcessing: vi.fn(),
+  releaseRun: vi.fn(),
 }))
 vi.mock('../lib/db/job-operations', () => ({
   createBatch: vi.fn(),
@@ -28,7 +30,11 @@ vi.mock('../lib/processing', () => ({ processAndSaveDocument: vi.fn() }))
 vi.mock('./batch', () => ({ processBatchInBackground: vi.fn() }))
 
 import { createDocument, getDocument } from '../lib/db/document-operations'
-import { transitionDocument } from '../lib/db/document-status'
+import {
+  claimForProcessing,
+  releaseRun,
+  transitionDocument,
+} from '../lib/db/document-status'
 import { createJob, updateJobStatus } from '../lib/db/job-operations'
 import { processAndSaveDocument } from '../lib/processing'
 import { triggerWebhook, triggerWebhookAsync } from '../lib/webhooks'
@@ -327,27 +333,75 @@ describe('uploadDocuments', () => {
 })
 
 describe('startSingleDocumentProcessing', () => {
-  it('throws not_found for missing doc', async () => {
-    vi.mocked(getDocument).mockResolvedValue(undefined as never)
+  const claim = vi.mocked(claimForProcessing)
+  const claimed = (unapproved = false) =>
+    asAny({
+      runId: 'r1',
+      unapproved,
+      document: { id: 'd1', documentTypeId: 't1' },
+    })
+
+  it('propagates not_found from the claim', async () => {
+    claim.mockRejectedValue(new ServiceError('not_found', 'Document not found'))
     await expect(startSingleDocumentProcessing('x', {})).rejects.toMatchObject({
       code: 'not_found',
     })
+    expect(createJob).not.toHaveBeenCalled()
   })
 
-  it('processing refuses processed documents', async () => {
-    vi.mocked(getDocument).mockResolvedValue(
-      asAny({ id: 'd1', documentTypeId: 't1', status: 'processed' }),
+  it('on processed → claims (no "already processed" refusal)', async () => {
+    claim.mockResolvedValue(claimed())
+    vi.mocked(createJob).mockResolvedValue(asAny({ id: 'j1' }))
+    vi.mocked(processAndSaveDocument).mockResolvedValue(
+      asAny({
+        data: { a: 1 },
+        document: { status: 'processed' },
+        discarded: false,
+      }),
+    )
+    const { done } = await startSingleDocumentProcessing('d1', {})
+    await expect(done).resolves.toEqual({
+      extractedData: { a: 1 },
+      status: 'processed',
+      discarded: false,
+    })
+    expect(claim).toHaveBeenCalledWith('d1', { unapprove: undefined })
+    expect(processAndSaveDocument).toHaveBeenCalledWith(
+      'd1',
+      expect.objectContaining({ runId: 'r1' }),
+    )
+  })
+
+  it('approved without unapprove → conflict, no job', async () => {
+    claim.mockRejectedValue(
+      new ServiceError('conflict', 'Document is approved.'),
     )
     const p = startSingleDocumentProcessing('d1', {})
-    await expect(p).rejects.toBeInstanceOf(ServiceError)
     await expect(p).rejects.toMatchObject({ code: 'conflict' })
     expect(createJob).not.toHaveBeenCalled()
   })
 
-  it('processing failure marks job failed', async () => {
-    vi.mocked(getDocument).mockResolvedValue(
-      asAny({ id: 'd1', documentTypeId: 't1', status: 'pending' }),
+  it('with unapprove → claim({ unapprove: true }) and document.unapproved fired once', async () => {
+    claim.mockResolvedValue(claimed(true))
+    vi.mocked(createJob).mockResolvedValue(asAny({ id: 'j1' }))
+    vi.mocked(processAndSaveDocument).mockResolvedValue(
+      asAny({ data: {}, document: { status: 'processed' }, discarded: false }),
     )
+    const { done } = await startSingleDocumentProcessing('d1', {
+      unapprove: true,
+    })
+    await done
+    expect(claim).toHaveBeenCalledWith('d1', { unapprove: true })
+    expect(triggerWebhookAsync).toHaveBeenCalledTimes(1)
+    expect(triggerWebhookAsync).toHaveBeenCalledWith(
+      't1',
+      { id: 'd1', documentTypeId: 't1' },
+      'document.unapproved',
+    )
+  })
+
+  it('processing failure marks job failed and releases the run', async () => {
+    claim.mockResolvedValue(claimed())
     vi.mocked(createJob).mockResolvedValue(asAny({ id: 'j1' }))
     vi.mocked(processAndSaveDocument).mockRejectedValue(new Error('boom'))
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -361,6 +415,32 @@ describe('startSingleDocumentProcessing', () => {
       expect.objectContaining({ error: 'boom' }),
     )
     expect(emitJobFailed).toHaveBeenCalledWith('j1', 'd1', 't1', 'boom')
+    expect(releaseRun).toHaveBeenCalledWith('d1', 'r1')
     errSpy.mockRestore()
+  })
+
+  it('discarded → job completed with a note, extractedData is the saved doc', async () => {
+    claim.mockResolvedValue(claimed())
+    vi.mocked(createJob).mockResolvedValue(asAny({ id: 'j1' }))
+    vi.mocked(processAndSaveDocument).mockResolvedValue(
+      asAny({
+        data: { fresh: 1 },
+        document: { status: 'approved', extractedData: { saved: 1 } },
+        discarded: true,
+      }),
+    )
+    const { done } = await startSingleDocumentProcessing('d1', {})
+    await expect(done).resolves.toEqual({
+      extractedData: { saved: 1 },
+      status: 'approved',
+      discarded: true,
+    })
+    expect(updateJobStatus).toHaveBeenCalledWith(
+      'j1',
+      'completed',
+      expect.objectContaining({
+        note: 'discarded: document approved, cancelled or superseded during extraction',
+      }),
+    )
   })
 })

@@ -21,6 +21,8 @@ export interface Job {
   status: JobStatus
   progress?: JobProgress
   error?: string
+  note?: string
+  runId?: string
   createdAt: Date
   startedAt?: Date
   completedAt?: Date
@@ -121,6 +123,8 @@ export async function updateJobStatus(
   extra?: {
     progress?: JobProgress
     error?: string
+    note?: string
+    runId?: string
     startedAt?: Date
     completedAt?: Date
   },
@@ -131,6 +135,8 @@ export async function updateJobStatus(
   job.status = status
   if (extra?.progress) job.progress = extra.progress
   if (extra?.error) job.error = extra.error
+  if (extra?.note) job.note = extra.note
+  if (extra?.runId) job.runId = extra.runId
   if (extra?.startedAt) job.startedAt = extra.startedAt
   if (extra?.completedAt) job.completedAt = extra.completedAt
 

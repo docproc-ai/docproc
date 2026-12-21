@@ -1,7 +1,12 @@
 import { OpenRouter } from '@openrouter/sdk'
 import { jsonrepair } from 'jsonrepair'
 import { storage } from '../../storage'
-import { getDocument, updateDocument } from '../db/document-operations'
+import {
+  type DocumentSelect,
+  getDocument,
+  updateDocument,
+} from '../db/document-operations'
+import { PROCESSING_STALE_MS, saveRunResult } from '../db/document-status'
 import { getDocumentType } from '../db/document-type-operations'
 import { generateSlugFromPattern } from '../slug-template'
 import { triggerWebhookAsync } from '../webhooks'
@@ -14,6 +19,9 @@ import {
   type ProcessingResult,
   type ValidationResult,
 } from './shared'
+
+/** Abort AI calls just before a run's marker would be considered stale. */
+const aiSignal = () => AbortSignal.timeout(PROCESSING_STALE_MS - 60_000)
 
 // Initialize OpenRouter client (for non-streaming)
 const openrouter = new OpenRouter({
@@ -82,15 +90,16 @@ export async function validateDocument(
   const dataUrl = `data:${mimeType};base64,${base64Data}`
 
   try {
-    const result = await openrouter.chat.send({
-      model: modelName,
-      messages: [
-        {
-          role: 'user',
-          content: [
-            {
-              type: 'text',
-              text: `Validate if this document matches the expected type.
+    const result = await openrouter.chat.send(
+      {
+        model: modelName,
+        messages: [
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'text',
+                text: `Validate if this document matches the expected type.
 
 ${validationInstructions}
 
@@ -99,18 +108,20 @@ Respond with a JSON object containing:
 - "reason": string (explanation of your assessment)
 
 Output ONLY valid JSON. No explanatory text.`,
-            },
-            {
-              type: 'image_url',
-              imageUrl: {
-                url: dataUrl,
               },
-            },
-          ],
-        },
-      ],
-      stream: false,
-    })
+              {
+                type: 'image_url',
+                imageUrl: {
+                  url: dataUrl,
+                },
+              },
+            ],
+          },
+        ],
+        stream: false,
+      },
+      { signal: aiSignal() },
+    )
 
     const messageContent = result.choices[0]?.message?.content
     const responseText =
@@ -134,9 +145,9 @@ Output ONLY valid JSON. No explanatory text.`,
  */
 export async function processDocument(
   documentId: string,
-  options: ProcessingOptions = {},
+  options: ProcessingOptions & { runId: string },
 ): Promise<ProcessingResult> {
-  const { skipValidation = false, overrideModel } = options
+  const { skipValidation = false, overrideModel, runId } = options
 
   // Get the document
   const doc = await getDocument(documentId)
@@ -167,12 +178,15 @@ export async function processDocument(
     )
 
     if (!validation.isValid) {
-      // Save rejection to database
-      await updateDocument(documentId, {
+      // Save rejection (guarded: no-op if approved or this run was superseded)
+      const rejection = await saveRunResult(documentId, runId, {
         status: 'rejected',
         rejectionReason:
           validation.reason || 'Document does not match expected type',
       })
+      if (!rejection.changed) {
+        console.warn(`[processing] result discarded for ${documentId}`)
+      }
 
       throw new Error(
         `Document validation failed: ${validation.reason || 'Document does not match expected type'}`,
@@ -188,20 +202,23 @@ export async function processDocument(
   )
 
   // Call OpenRouter API
-  const result = await openrouter.chat.send({
-    model: modelName,
-    messages: [
-      {
-        role: 'system',
-        content: getSystemPrompt(),
-      },
-      {
-        role: 'user',
-        content: userMessageContent,
-      },
-    ],
-    stream: false,
-  })
+  const result = await openrouter.chat.send(
+    {
+      model: modelName,
+      messages: [
+        {
+          role: 'system',
+          content: getSystemPrompt(),
+        },
+        {
+          role: 'user',
+          content: userMessageContent,
+        },
+      ],
+      stream: false,
+    },
+    { signal: aiSignal() },
+  )
 
   // Parse the response
   const responseContent = result.choices[0]?.message?.content
@@ -231,10 +248,11 @@ export async function processDocument(
  */
 export async function processAndSaveDocument(
   documentId: string,
-  options: ProcessingOptions = {},
+  options: ProcessingOptions & { runId: string },
 ): Promise<{
   data: Record<string, unknown>
-  document: Awaited<ReturnType<typeof getDocument>>
+  document: DocumentSelect | null
+  discarded: boolean
 }> {
   // Get document type to capture schema snapshot
   const doc = await getDocument(documentId)
@@ -255,13 +273,17 @@ export async function processAndSaveDocument(
     slug = generateSlugFromPattern(docType.slugPattern, data, doc.id)
   }
 
-  // Update document with extracted data and optionally the slug
-  const updatedDoc = await updateDocument(documentId, {
-    extractedData: data,
-    status: 'processed',
-    schemaSnapshot: docType.schema as Record<string, unknown>,
-    ...(slug && { slug }),
-  })
+  // Save only while this run still holds the ticket and the document isn't approved
+  const { changed, document: savedDoc } = await saveRunResult(
+    documentId,
+    options.runId,
+    {
+      extractedData: data,
+      status: 'processed',
+      schemaSnapshot: docType.schema as Record<string, unknown>,
+      ...(slug && { slug }),
+    },
+  )
 
   // Validation rejection is already handled in processDocument
   if (validation && !validation.isValid) {
@@ -270,11 +292,16 @@ export async function processAndSaveDocument(
     )
   }
 
-  if (updatedDoc) {
-    triggerWebhookAsync(docType.id, updatedDoc, 'document.processed')
+  if (!changed) {
+    console.warn(`[processing] result discarded for ${documentId}`)
+    return { data, document: savedDoc, discarded: true }
   }
 
-  return { data, document: updatedDoc }
+  if (savedDoc) {
+    triggerWebhookAsync(docType.id, savedDoc, 'document.processed')
+  }
+
+  return { data, document: savedDoc, discarded: false }
 }
 
 /**

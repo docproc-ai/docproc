@@ -1,3 +1,4 @@
+import { claimForProcessing, releaseRun } from '../lib/db/document-status'
 import {
   getBatchWithJobs,
   getJob,
@@ -7,6 +8,7 @@ import {
   updateJobStatus,
 } from '../lib/db/job-operations'
 import { processDocumentBatch } from '../lib/processing/batch-processor'
+import { triggerWebhookAsync } from '../lib/webhooks'
 import {
   emitBatchCompleted,
   emitBatchFailed,
@@ -16,6 +18,7 @@ import {
   emitJobFailed,
   emitJobStarted,
 } from '../lib/websocket'
+import { ServiceError } from './errors'
 
 /**
  * Process batch in background
@@ -30,6 +33,7 @@ export async function processBatchInBackground(
   webhookUrl?: string,
   concurrency?: number,
   overrideModel?: string,
+  unapprove?: boolean,
 ) {
   try {
     await updateBatchStatus(batchId, 'processing')
@@ -40,6 +44,7 @@ export async function processBatchInBackground(
       jobs.filter((j) => j.documentId).map((j) => [j.documentId, j.id]),
     )
 
+    const runIds = new Map<string, string>()
     let completed = 0
     let failed = 0
     let skipped = 0
@@ -65,15 +70,56 @@ export async function processBatchInBackground(
           return false
         }
 
-        await updateJobStatus(jobId, 'processing', { startedAt: new Date() })
+        let claim: Awaited<ReturnType<typeof claimForProcessing>>
+        try {
+          claim = await claimForProcessing(documentId, { unapprove })
+        } catch (error) {
+          if (!(error instanceof ServiceError)) throw error
+          failed++
+          await updateJobStatus(jobId, 'failed', {
+            error: error.message,
+            completedAt: new Date(),
+          })
+          emitJobFailed(
+            jobId,
+            documentId,
+            documentTypeId,
+            error.message,
+            batchId,
+          )
+          await updateBatchProgress(batchId, completed, failed + skipped)
+          emitBatchProgress(
+            batchId,
+            documentTypeId,
+            completed,
+            failed + skipped,
+            documentIds.length,
+          )
+          return false
+        }
+        if (claim.unapproved) {
+          triggerWebhookAsync(
+            documentTypeId,
+            claim.document,
+            'document.unapproved',
+          )
+        }
+        runIds.set(documentId, claim.runId)
+
+        await updateJobStatus(jobId, 'processing', {
+          startedAt: new Date(),
+          runId: claim.runId,
+        })
         emitJobStarted(jobId, documentId, documentTypeId, batchId)
-        return true
+        return { runId: claim.runId }
       },
       async (_completedCount, total, documentId, error) => {
         const jobId = jobMap.get(documentId)
         if (!jobId) return
 
         if (error) {
+          const runId = runIds.get(documentId)
+          if (runId) await releaseRun(documentId, runId)
           failed++
           await updateJobStatus(jobId, 'failed', {
             error: error.message,

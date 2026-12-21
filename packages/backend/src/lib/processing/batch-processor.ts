@@ -17,20 +17,22 @@ export interface BatchResult {
   skipped: string[]
 }
 
-export type ShouldProcessCheck = (documentId: string) => Promise<boolean>
+export type ShouldProcessCheck = (
+  documentId: string,
+) => Promise<{ runId: string } | false>
 
 /**
  * Process multiple documents concurrently with cancellation support
  * @param documentIds - Array of document IDs to process
  * @param options - Processing options
- * @param shouldProcess - Callback to check if a document should still be processed (for cancellation)
+ * @param shouldProcess - Callback that checks cancellation and claims the document; returns the run ticket, or false to skip
  * @param onProgress - Callback for progress updates
  * @param concurrency - Maximum number of concurrent document processing tasks (default: 5)
  */
 export async function processDocumentBatch(
   documentIds: string[],
-  options: ProcessingOptions = {},
-  shouldProcess?: ShouldProcessCheck,
+  options: ProcessingOptions,
+  shouldProcess: ShouldProcessCheck,
   onProgress?: BatchProgressCallback,
   concurrency: number = DEFAULT_CONCURRENCY,
 ): Promise<BatchResult> {
@@ -46,17 +48,16 @@ export async function processDocumentBatch(
   const tasks = documentIds.map((documentId) =>
     limit(async () => {
       // Check if this document should still be processed (job not cancelled)
-      if (shouldProcess) {
-        const shouldContinue = await shouldProcess(documentId)
-        if (!shouldContinue) {
-          results.skipped.push(documentId)
-          completedCount++
-          return
-        }
+      const ticket = await shouldProcess(documentId)
+      if (!ticket) {
+        results.skipped.push(documentId)
+        completedCount++
+        return
       }
+      const { runId } = ticket
 
       try {
-        await processAndSaveDocument(documentId, options)
+        await processAndSaveDocument(documentId, { ...options, runId })
         results.completed.push(documentId)
         completedCount++
         onProgress?.(completedCount, documentIds.length, documentId)

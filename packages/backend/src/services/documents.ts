@@ -11,7 +11,12 @@ import {
   getDocument,
   type UpdateDocumentData,
 } from '../lib/db/document-operations'
-import { type StatusGuard, transitionDocument } from '../lib/db/document-status'
+import {
+  claimForProcessing,
+  releaseRun,
+  type StatusGuard,
+  transitionDocument,
+} from '../lib/db/document-status'
 import type { DocumentTypeSelect } from '../lib/db/document-type-operations'
 import {
   createBatch,
@@ -28,6 +33,9 @@ import {
 import { storage } from '../storage'
 import { processBatchInBackground } from './batch'
 import { ServiceError } from './errors'
+
+const DISCARDED_NOTE =
+  'discarded: document approved, cancelled or superseded during extraction'
 
 export type UploadFile = { name: string; type: string; buffer: Buffer }
 
@@ -280,47 +288,73 @@ export async function bulkUpdateStatusWithWebhooks(
 
 export async function startSingleDocumentProcessing(
   documentId: string,
-  opts: { userId?: string; model?: string },
+  opts: { userId?: string; model?: string; unapprove?: boolean },
 ): Promise<{
   jobId: string
-  done: Promise<{ extractedData: Record<string, unknown>; status?: string }>
+  done: Promise<{
+    extractedData: Record<string, unknown>
+    status?: string
+    discarded: boolean
+  }>
 }> {
-  const doc = await getDocument(documentId)
-  if (!doc) {
-    throw new ServiceError('not_found', 'Document not found')
-  }
-
-  if (doc.status === 'processed' || doc.status === 'approved') {
-    throw new ServiceError('conflict', 'Document already processed')
-  }
-
-  const job = await createJob({
-    documentId,
-    documentTypeId: doc.documentTypeId,
-    createdBy: opts.userId,
+  // Throws ServiceError('not_found' | 'conflict'); takes the run ticket.
+  const claim = await claimForProcessing(documentId, {
+    unapprove: opts.unapprove,
   })
+  const doc = claim.document
+  if (claim.unapproved) {
+    triggerWebhookAsync(doc.documentTypeId, doc, 'document.unapproved')
+  }
+  const { runId } = claim
 
-  await updateJobStatus(job.id, 'processing', { startedAt: new Date() })
+  let job: Awaited<ReturnType<typeof createJob>>
+  try {
+    job = await createJob({
+      documentId,
+      documentTypeId: doc.documentTypeId,
+      createdBy: opts.userId,
+    })
+    await updateJobStatus(job.id, 'processing', {
+      startedAt: new Date(),
+      runId,
+    })
+  } catch (error) {
+    await releaseRun(documentId, runId)
+    throw error
+  }
   emitJobStarted(job.id, documentId, doc.documentTypeId)
 
   const done = (async () => {
     try {
-      const { data, document } = await processAndSaveDocument(documentId, {
-        overrideModel: opts.model,
-      })
+      const { data, document, discarded } = await processAndSaveDocument(
+        documentId,
+        { overrideModel: opts.model, runId },
+      )
 
-      await updateJobStatus(job.id, 'completed', { completedAt: new Date() })
+      await updateJobStatus(job.id, 'completed', {
+        completedAt: new Date(),
+        ...(discarded && { note: DISCARDED_NOTE }),
+      })
       emitJobCompleted(job.id, documentId, doc.documentTypeId)
 
       return {
-        extractedData: data as Record<string, unknown>,
+        // When discarded, `data` was never saved: report what is saved.
+        extractedData: (discarded
+          ? (document?.extractedData ?? {})
+          : data) as Record<string, unknown>,
         status: document?.status ?? undefined,
+        discarded,
       }
     } catch (error) {
       console.error('Failed to process document:', error)
       const message =
         error instanceof Error ? error.message : 'Processing failed'
 
+      try {
+        await releaseRun(documentId, runId)
+      } catch (releaseError) {
+        console.error('Failed to release processing marker:', releaseError)
+      }
       await updateJobStatus(job.id, 'failed', {
         error: message,
         completedAt: new Date(),
