@@ -32,6 +32,8 @@ export const createDocumentTypeRequest = z.object({
   modelName: z.string().nullable().optional(),
   slugPattern: z.string().nullable().optional(),
   webhookConfig: z.record(z.string(), z.unknown()).nullable().optional(),
+  category: z.string().nullable().optional(),
+  tags: z.array(z.string()).optional(),
 })
 
 export const updateDocumentTypeRequest = z.object({
@@ -41,6 +43,8 @@ export const updateDocumentTypeRequest = z.object({
   modelName: z.string().nullable().optional(),
   slugPattern: z.string().nullable().optional(),
   webhookConfig: z.record(z.string(), z.unknown()).nullable().optional(),
+  category: z.string().nullable().optional(),
+  tags: z.array(z.string()).optional(),
 })
 
 export type CreateDocumentTypeRequest = z.infer<
