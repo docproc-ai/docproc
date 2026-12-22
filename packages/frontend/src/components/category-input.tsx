@@ -3,14 +3,17 @@ import {
   normalizeCategory,
 } from '@docproc/backend/src/lib/tags'
 import { X } from 'lucide-react'
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { Input } from '@/components/ui/input'
+import { cn } from '@/lib/utils'
 
 interface CategoryInputProps {
   id?: string
   value: string
   onChange: (value: string) => void
   suggestions: string[]
+  /** The type's own saved category. Never snapped to, so a re-case stays possible. */
+  ownCategory?: string | null
 }
 
 /**
@@ -22,22 +25,32 @@ export function CategoryInput({
   value,
   onChange,
   suggestions,
+  ownCategory,
 }: CategoryInputProps) {
   const [focused, setFocused] = useState(false)
+  const [open, setOpen] = useState(true)
+  const [active, setActive] = useState(-1)
+  const listId = useId()
 
   const snap = (raw: string) => {
     const normalized = normalizeCategory(raw)
     if (normalized === null) return ''
-    return (
-      suggestions.find((s) => s.toLowerCase() === normalized.toLowerCase()) ??
-      normalized
-    )
+    const lower = normalized.toLowerCase()
+    if (ownCategory && ownCategory.toLowerCase() === lower) return normalized
+    return suggestions.find((s) => s.toLowerCase() === lower) ?? normalized
   }
 
   const needle = value.trim().toLowerCase()
   const shown = suggestions.filter(
     (s) => s.toLowerCase().includes(needle) && s !== value,
   )
+  const listVisible = focused && open && shown.length > 0
+
+  const pick = (s: string) => {
+    onChange(s)
+    setOpen(false)
+    setActive(-1)
+  }
 
   return (
     <div className="relative">
@@ -48,8 +61,40 @@ export function CategoryInput({
         placeholder="e.g., Finance"
         autoComplete="off"
         className="pr-8"
-        onChange={(e) => onChange(e.target.value)}
-        onFocus={() => setFocused(true)}
+        role="combobox"
+        aria-expanded={listVisible}
+        aria-controls={listId}
+        aria-autocomplete="list"
+        aria-activedescendant={
+          listVisible && active >= 0 ? `${listId}-${active}` : undefined
+        }
+        onChange={(e) => {
+          onChange(e.target.value)
+          setOpen(true)
+          setActive(-1)
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowDown' && shown.length) {
+            e.preventDefault()
+            setOpen(true)
+            setActive((a) => (a + 1) % shown.length)
+          } else if (e.key === 'ArrowUp' && shown.length) {
+            e.preventDefault()
+            setOpen(true)
+            setActive((a) => (a <= 0 ? shown.length - 1 : a - 1))
+          } else if (e.key === 'Escape' && listVisible) {
+            e.preventDefault()
+            setOpen(false)
+            setActive(-1)
+          } else if (e.key === 'Enter' && listVisible && active >= 0) {
+            e.preventDefault()
+            pick(shown[active])
+          }
+        }}
+        onFocus={() => {
+          setFocused(true)
+          setOpen(true)
+        }}
         onBlur={() => {
           setFocused(false)
           const snapped = snap(value)
@@ -61,29 +106,37 @@ export function CategoryInput({
           type="button"
           aria-label="Clear category"
           className="text-muted-foreground hover:text-foreground absolute top-1/2 right-2 -translate-y-1/2"
-          onMouseDown={(e) => {
-            e.preventDefault()
-            onChange('')
-          }}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => onChange('')}
         >
           <X className="size-4" />
         </button>
       )}
-      {focused && shown.length > 0 && (
-        <ul className="bg-popover text-popover-foreground ring-foreground/10 absolute z-50 mt-1 max-h-48 w-full overflow-y-auto rounded-md p-1 shadow-md ring-1">
-          {shown.map((s) => (
-            <li key={s}>
-              <button
-                type="button"
-                className="hover:bg-accent hover:text-accent-foreground w-full rounded-sm px-2 py-1.5 text-left text-sm"
-                onMouseDown={(e) => {
-                  e.preventDefault()
-                  onChange(s)
-                  setFocused(false)
-                }}
-              >
-                {s}
-              </button>
+      {listVisible && (
+        <ul
+          id={listId}
+          role="listbox"
+          className="bg-popover text-popover-foreground ring-foreground/10 absolute z-50 mt-1 max-h-48 w-full overflow-y-auto rounded-md p-1 shadow-md ring-1"
+        >
+          {shown.map((s, i) => (
+            <li
+              key={s}
+              id={`${listId}-${i}`}
+              role="option"
+              aria-selected={i === active}
+              tabIndex={-1}
+              className={cn(
+                'w-full cursor-default rounded-sm px-2 py-1.5 text-left text-sm',
+                i === active
+                  ? 'bg-accent text-accent-foreground'
+                  : 'hover:bg-accent hover:text-accent-foreground',
+              )}
+              onMouseDown={(e) => {
+                e.preventDefault()
+                pick(s)
+              }}
+            >
+              {s}
             </li>
           ))}
         </ul>

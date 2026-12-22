@@ -19,6 +19,7 @@ import {
   type WebhookConfig,
   WebhookConfigComponent,
 } from '@/components/webhook-config'
+import { formFromSaved } from '@/lib/document-type-form'
 import { allCategories, allTags } from '@/lib/document-type-grouping'
 import { useDocumentTypes } from '@/lib/queries'
 
@@ -75,21 +76,24 @@ export function DocumentTypeForm({
     () => allTags(existingTypes ?? []),
     [existingTypes],
   )
-  const [name, setName] = useState(initialData?.name || '')
-  const [validationInstructions, setValidationInstructions] = useState(
-    initialData?.validationInstructions || '',
+  // Same helper the settings page uses to detect changes, so they can't drift
+  const [initial] = useState(() =>
+    formFromSaved(initialData ?? { name: '', schema: defaultSchema }),
   )
-  const [modelName, setModelName] = useState(initialData?.modelName || '')
-  const [slugPattern, setSlugPattern] = useState(initialData?.slugPattern || '')
+  const [name, setName] = useState(initial.name)
+  const [validationInstructions, setValidationInstructions] = useState(
+    initial.validationInstructions,
+  )
+  const [modelName, setModelName] = useState(initial.modelName)
+  const [slugPattern, setSlugPattern] = useState(initial.slugPattern)
   const [schemaText, setSchemaText] = useState(
-    JSON.stringify(initialData?.schema || defaultSchema, null, 2),
+    JSON.stringify(initial.schema, null, 2),
   )
   const [webhookConfig, setWebhookConfig] = useState<WebhookConfig | null>(
-    initialData?.webhookConfig || null,
+    initial.webhookConfig,
   )
-
-  const [category, setCategory] = useState(initialData?.category || '')
-  const [tags, setTags] = useState<string[]>(initialData?.tags ?? [])
+  const [category, setCategory] = useState(initial.category)
+  const [tags, setTags] = useState<string[]>(initial.tags)
 
   const isValid = !!name
 
@@ -174,6 +178,7 @@ export function DocumentTypeForm({
                 <Label htmlFor="category">Category (optional)</Label>
                 <CategoryInput
                   id="category"
+                  ownCategory={initialData?.category}
                   value={category}
                   onChange={setCategory}
                   suggestions={categorySuggestions}
@@ -184,8 +189,9 @@ export function DocumentTypeForm({
                 </p>
               </div>
               <div className="space-y-2">
-                <Label>Tags (optional)</Label>
+                <Label htmlFor="tags">Tags (optional)</Label>
                 <TagInput
+                  id="tags"
                   value={tags}
                   onChange={setTags}
                   suggestions={tagSuggestions}

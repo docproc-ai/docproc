@@ -5,6 +5,7 @@ import {
 } from '@docproc/backend/src/lib/tags'
 import { X } from 'lucide-react'
 import { useId, useState } from 'react'
+import { mergeTags } from '@/lib/merge-tags'
 import { cn } from '@/lib/utils'
 
 interface TagInputProps {
@@ -12,6 +13,8 @@ interface TagInputProps {
   onChange: (tags: string[]) => void
   suggestions: string[]
   placeholder?: string
+  /** id for the inner text input, so a <Label htmlFor> can point at it */
+  id?: string
 }
 
 export function TagInput({
@@ -19,31 +22,40 @@ export function TagInput({
   onChange,
   suggestions,
   placeholder = 'Add a tag…',
+  id,
 }: TagInputProps) {
   const [text, setText] = useState('')
   const [focused, setFocused] = useState(false)
+  const [open, setOpen] = useState(true)
+  const [active, setActive] = useState(-1)
+  const [notice, setNotice] = useState<string | null>(null)
   const helpId = useId()
+  const listId = useId()
 
   const preview = normalizeTag(text)
   const atLimit = value.length >= MAX_TAGS
   const tooLong = preview.length > MAX_TAG_LENGTH
   const duplicate = preview !== '' && value.includes(preview)
 
-  const help = atLimit
-    ? `At most ${MAX_TAGS} tags.`
-    : tooLong
-      ? `Tags can be at most ${MAX_TAG_LENGTH} characters.`
-      : duplicate
-        ? `"${preview}" is already added.`
-        : preview && preview !== text.trim()
-          ? `Will be added as "${preview}".`
-          : 'Press Enter or comma to add. Tags are lower-case, with dashes between words.'
+  const help =
+    notice ??
+    (atLimit
+      ? `At most ${MAX_TAGS} tags.`
+      : tooLong
+        ? `Tags can be at most ${MAX_TAG_LENGTH} characters.`
+        : duplicate
+          ? `"${preview}" is already added.`
+          : preview && preview !== text.trim()
+            ? `Will be added as "${preview}".`
+            : 'Press Enter or comma to add. Tags are lower-case, with dashes between words.')
+  const isError = !!notice || atLimit || tooLong || duplicate
 
-  const add = (raw: string) => {
-    const tag = normalizeTag(raw)
-    if (!tag || tag.length > MAX_TAG_LENGTH || value.length >= MAX_TAGS) return
-    if (!value.includes(tag)) onChange([...value, tag])
-    setText('')
+  /** Merges entries in one onChange; returns whether the input text can be cleared. */
+  const add = (raw: string[]): boolean => {
+    const { tags, error } = mergeTags(value, raw)
+    if (tags.length !== value.length) onChange(tags)
+    setNotice(error)
+    return error === null
   }
 
   const remove = (tag: string) => onChange(value.filter((t) => t !== tag))
@@ -51,14 +63,17 @@ export function TagInput({
   const shown = suggestions
     .filter((s) => !value.includes(s) && s.includes(preview))
     .slice(0, 8)
+  const listVisible = focused && open && shown.length > 0 && !atLimit
+
+  const pick = (s: string) => {
+    add([s])
+    setText('')
+    setActive(-1)
+  }
 
   return (
     <div className="relative space-y-1">
-      <div
-        className={cn(
-          'dark:bg-input/30 border-input focus-within:border-ring focus-within:ring-ring/50 flex min-h-9 flex-wrap items-center gap-1.5 rounded-md border bg-transparent px-2 py-1.5 text-sm shadow-xs focus-within:ring-[3px]',
-        )}
-      >
+      <div className="dark:bg-input/30 border-input focus-within:border-ring focus-within:ring-ring/50 flex min-h-9 flex-wrap items-center gap-1.5 rounded-md border bg-transparent px-2 py-1.5 text-sm shadow-xs focus-within:ring-[3px]">
         {value.map((tag) => (
           <span
             key={tag}
@@ -76,51 +91,88 @@ export function TagInput({
           </span>
         ))}
         <input
+          id={id}
           value={text}
-          disabled={atLimit}
           placeholder={value.length === 0 ? placeholder : undefined}
           aria-describedby={helpId}
-          className="min-w-24 flex-1 bg-transparent outline-none disabled:cursor-not-allowed"
+          role="combobox"
+          aria-expanded={listVisible}
+          aria-controls={listId}
+          aria-autocomplete="list"
+          aria-activedescendant={
+            listVisible && active >= 0 ? `${listId}-${active}` : undefined
+          }
+          className="min-w-24 flex-1 bg-transparent outline-none"
           onChange={(e) => {
             const v = e.target.value
+            setOpen(true)
+            setActive(-1)
+            setNotice(null)
             if (v.includes(',')) {
               const parts = v.split(',')
-              for (const p of parts.slice(0, -1)) add(p)
+              add(parts.slice(0, -1))
               setText(parts[parts.length - 1])
             } else {
               setText(v)
             }
           }}
           onKeyDown={(e) => {
-            if (e.key === 'Enter') {
+            if (e.key === 'ArrowDown' && shown.length) {
               e.preventDefault()
-              add(text)
+              setOpen(true)
+              setActive((a) => (a + 1) % shown.length)
+            } else if (e.key === 'ArrowUp' && shown.length) {
+              e.preventDefault()
+              setOpen(true)
+              setActive((a) => (a <= 0 ? shown.length - 1 : a - 1))
+            } else if (e.key === 'Escape' && listVisible) {
+              e.preventDefault()
+              setOpen(false)
+              setActive(-1)
+            } else if (e.key === 'Enter') {
+              e.preventDefault()
+              if (listVisible && active >= 0) pick(shown[active])
+              else if (add([text])) setText('')
             } else if (e.key === 'Backspace' && text === '' && value.length) {
               remove(value[value.length - 1])
             }
           }}
-          onFocus={() => setFocused(true)}
+          onFocus={() => {
+            setFocused(true)
+            setOpen(true)
+          }}
           onBlur={() => {
             setFocused(false)
-            add(text)
+            if (add([text])) setText('')
           }}
         />
       </div>
-      {focused && shown.length > 0 && !atLimit && (
-        <ul className="bg-popover text-popover-foreground ring-foreground/10 absolute z-50 mt-1 max-h-48 w-full overflow-y-auto rounded-md p-1 shadow-md ring-1">
-          {shown.map((s) => (
-            <li key={s}>
-              <button
-                type="button"
-                className="hover:bg-accent hover:text-accent-foreground w-full rounded-sm px-2 py-1.5 text-left text-sm"
-                // mousedown fires before the input's blur, so the pick isn't lost
-                onMouseDown={(e) => {
-                  e.preventDefault()
-                  add(s)
-                }}
-              >
-                {s}
-              </button>
+      {listVisible && (
+        <ul
+          id={listId}
+          role="listbox"
+          className="bg-popover text-popover-foreground ring-foreground/10 absolute z-50 mt-1 max-h-48 w-full overflow-y-auto rounded-md p-1 shadow-md ring-1"
+        >
+          {shown.map((s, i) => (
+            <li
+              key={s}
+              id={`${listId}-${i}`}
+              role="option"
+              aria-selected={i === active}
+              tabIndex={-1}
+              className={cn(
+                'w-full cursor-default rounded-sm px-2 py-1.5 text-left text-sm',
+                i === active
+                  ? 'bg-accent text-accent-foreground'
+                  : 'hover:bg-accent hover:text-accent-foreground',
+              )}
+              // mousedown fires before the input's blur, so the pick isn't lost
+              onMouseDown={(e) => {
+                e.preventDefault()
+                pick(s)
+              }}
+            >
+              {s}
             </li>
           ))}
         </ul>
@@ -129,9 +181,7 @@ export function TagInput({
         id={helpId}
         className={cn(
           'text-xs',
-          atLimit || tooLong || duplicate
-            ? 'text-destructive'
-            : 'text-muted-foreground',
+          isError ? 'text-destructive' : 'text-muted-foreground',
         )}
       >
         {help}
