@@ -95,6 +95,15 @@ export function DocumentTypeForm({
   const [category, setCategory] = useState(initial.category)
   const [tags, setTags] = useState<string[]>(initial.tags)
 
+  // After a save the server may re-spell category/tags; follow the saved
+  // values (only these two fields) so the form doesn't stay dirty.
+  const savedCategory = initialData?.category
+  const savedTagsKey = JSON.stringify(initialData?.tags)
+  useEffect(() => {
+    setCategory(savedCategory || '')
+    setTags(initialData?.tags ?? [])
+  }, [savedCategory, savedTagsKey])
+
   const isValid = !!name
 
   const schema: JsonSchema = useMemo(() => {

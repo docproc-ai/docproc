@@ -201,7 +201,6 @@ export default function DocumentTypeSettingsPage() {
       <ScrollArea className="flex-grow">
         <main className="p-6 pb-96">
           <DocumentTypeForm
-            key={docType.updatedAt}
             showOrganization
             initialData={{
               name: docType.name,
