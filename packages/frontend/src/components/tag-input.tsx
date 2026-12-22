@@ -4,7 +4,7 @@ import {
   normalizeTag,
 } from '@docproc/backend/src/lib/tags'
 import { X } from 'lucide-react'
-import { useId, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import { mergeTags } from '@/lib/merge-tags'
 import { cn } from '@/lib/utils'
 
@@ -65,6 +65,10 @@ export function TagInput({
     .slice(0, 8)
   const listVisible = focused && open && shown.length > 0 && !atLimit
 
+  useEffect(() => {
+    setActive((a) => (a >= shown.length ? -1 : a))
+  }, [shown.length])
+
   const pick = (s: string) => {
     add([s])
     setText('')
@@ -116,6 +120,20 @@ export function TagInput({
               setText(v)
             }
           }}
+          onPaste={(e) => {
+            const pasted = e.clipboardData.getData('text')
+            if (!pasted.includes(',')) return
+            e.preventDefault()
+            const el = e.currentTarget
+            const merged =
+              text.slice(0, el.selectionStart ?? text.length) +
+              pasted +
+              text.slice(el.selectionEnd ?? text.length)
+            setOpen(true)
+            setActive(-1)
+            if (add(merged.split(','))) setText('')
+            else setText(merged)
+          }}
           onKeyDown={(e) => {
             if (e.key === 'ArrowDown' && shown.length) {
               e.preventDefault()
@@ -131,7 +149,8 @@ export function TagInput({
               setActive(-1)
             } else if (e.key === 'Enter') {
               e.preventDefault()
-              if (listVisible && active >= 0) pick(shown[active])
+              const s = listVisible ? shown[active] : undefined
+              if (s) pick(s)
               else if (add([text])) setText('')
             } else if (e.key === 'Backspace' && text === '' && value.length) {
               remove(value[value.length - 1])

@@ -3,7 +3,7 @@ import {
   normalizeCategory,
 } from '@docproc/backend/src/lib/tags'
 import { X } from 'lucide-react'
-import { useId, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import { Input } from '@/components/ui/input'
 import { cn } from '@/lib/utils'
 
@@ -46,6 +46,16 @@ export function CategoryInput({
   )
   const listVisible = focused && open && shown.length > 0
 
+  useEffect(() => {
+    setActive((a) => (a >= shown.length ? -1 : a))
+  }, [shown.length])
+
+  const recase =
+    !!ownCategory &&
+    value.trim() !== '' &&
+    value.trim() !== ownCategory &&
+    value.trim().toLowerCase() === ownCategory.toLowerCase()
+
   const pick = (s: string) => {
     onChange(s)
     setOpen(false)
@@ -86,9 +96,12 @@ export function CategoryInput({
             e.preventDefault()
             setOpen(false)
             setActive(-1)
-          } else if (e.key === 'Enter' && listVisible && active >= 0) {
-            e.preventDefault()
-            pick(shown[active])
+          } else if (e.key === 'Enter' && listVisible) {
+            const s = shown[active]
+            if (s) {
+              e.preventDefault()
+              pick(s)
+            }
           }
         }}
         onFocus={() => {
@@ -111,6 +124,11 @@ export function CategoryInput({
         >
           <X className="size-4" />
         </button>
+      )}
+      {recase && (
+        <p className="text-muted-foreground mt-1 text-xs">
+          Changes the capitalization for every type in this category.
+        </p>
       )}
       {listVisible && (
         <ul
