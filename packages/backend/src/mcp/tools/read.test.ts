@@ -73,6 +73,8 @@ const TYPE_ROW = {
   slugPattern: '{vendor}',
   modelName: 'm',
   validationInstructions: null,
+  category: 'Accounting',
+  tags: ['finance', 'ap'],
   webhookConfig: { url: 'https://x', headers: { Authorization: 'secret' } },
   documentCount: 2,
   statusCounts: { pending: 1, processed: 1, approved: 0, rejected: 0 },
@@ -152,6 +154,66 @@ describe('read tools', () => {
     expect(JSON.stringify(res)).not.toContain('webhookConfig')
     expect(JSON.stringify(res)).not.toContain('secret')
     expect(JSON.parse(text(res))[0].fields).toEqual(['vendor', 'total'])
+  })
+
+  describe('categories and tags', () => {
+    const OTHER = {
+      ...TYPE_ROW,
+      id: 't2',
+      slug: 'memos',
+      category: null,
+      tags: ['hr'],
+    }
+    const list = async (args: Record<string, unknown>) => {
+      vi.mocked(getDocumentTypes).mockResolvedValue([TYPE_ROW, OTHER] as never)
+      const res = await h.client.callTool({
+        name: 'list_document_types',
+        arguments: args,
+      })
+      return JSON.parse(text(res)) as { slug: string }[]
+    }
+
+    it('list_document_types returns category and tags', async () => {
+      const out = (await list({})) as unknown as Record<string, unknown>[]
+      expect(out[0]).toMatchObject({
+        category: 'Accounting',
+        tags: ['finance', 'ap'],
+      })
+      expect(out[1]).toMatchObject({ category: null, tags: ['hr'] })
+    })
+
+    it('filters by tag after normalizing it', async () => {
+      expect((await list({ tag: 'Finance' })).map((t) => t.slug)).toEqual([
+        'invoices',
+      ])
+    })
+
+    it('matches category ignoring case', async () => {
+      expect(
+        (await list({ category: 'accounting' })).map((t) => t.slug),
+      ).toEqual(['invoices'])
+    })
+
+    it('empty or Uncategorized category matches types with none', async () => {
+      expect((await list({ category: '' })).map((t) => t.slug)).toEqual([
+        'memos',
+      ])
+      expect(
+        (await list({ category: 'uncategorized' })).map((t) => t.slug),
+      ).toEqual(['memos'])
+    })
+
+    it('get_document_type includes category and tags', async () => {
+      vi.mocked(getDocumentTypeBySlugOrId).mockResolvedValue(TYPE_ROW as never)
+      const res = await h.client.callTool({
+        name: 'get_document_type',
+        arguments: { documentType: 'invoices' },
+      })
+      expect(JSON.parse(text(res))).toMatchObject({
+        category: 'Accounting',
+        tags: ['finance', 'ap'],
+      })
+    })
   })
 
   it('get_document_type by slug omits webhookConfig', async () => {

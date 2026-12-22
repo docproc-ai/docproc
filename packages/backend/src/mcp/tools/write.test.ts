@@ -657,6 +657,45 @@ describe('write tools', () => {
       })
       expect(text(res)).not.toContain('secret')
     })
+
+    it('update_document_type passes category and tags through', async () => {
+      updateType.mockResolvedValue(TYPE as never)
+      const res = await call('update_document_type', {
+        documentType: 'invoices',
+        category: null,
+        tags: ['x'],
+      })
+      expect(res.isError).toBeFalsy()
+      expect(updateType).toHaveBeenCalledWith('t1', {
+        category: null,
+        tags: ['x'],
+        updatedBy: USER.id,
+      })
+    })
+
+    it('create_document_type passes category and tags through', async () => {
+      createType.mockResolvedValue(TYPE as never)
+      await call('create_document_type', {
+        name: 'N',
+        schema: {},
+        category: 'Accounting',
+        tags: ['a'],
+      })
+      expect(createType.mock.calls[0][0]).toMatchObject({
+        category: 'Accounting',
+        tags: ['a'],
+      })
+    })
+
+    it('a ServiceError invalid becomes a tool error with its message', async () => {
+      updateType.mockRejectedValue(new ServiceError('invalid', 'Too many tags'))
+      const res = await call('update_document_type', {
+        documentType: 'invoices',
+        tags: ['x'],
+      })
+      expect(res.isError).toBe(true)
+      expect(text(res)).toBe('Too many tags')
+    })
   })
 })
 

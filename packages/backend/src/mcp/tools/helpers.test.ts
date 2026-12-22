@@ -10,7 +10,7 @@ vi.mock('../../lib/db/document-type-operations', () => ({
 
 import { ServiceError } from '../../services/errors'
 import { checkPermission, type McpCaller } from '../caller'
-import { guard, toolError, toolJson } from './helpers'
+import { guard, projectDocumentType, toolError, toolJson } from './helpers'
 
 const check = vi.mocked(checkPermission)
 const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -99,5 +99,32 @@ describe('guard', () => {
       toolError('Something went wrong; the error was logged.'),
     )
     expect(errSpy).toHaveBeenCalled()
+  })
+})
+
+describe('projectDocumentType', () => {
+  it('includes category and tags and drops webhookConfig', () => {
+    const out = projectDocumentType({
+      id: 'i',
+      slug: 's',
+      name: 'n',
+      schema: {},
+      slugPattern: null,
+      modelName: null,
+      validationInstructions: null,
+      category: 'Accounting',
+      tags: ['a'],
+      webhookConfig: { url: 'x' },
+    } as never)
+    expect(out).toMatchObject({ category: 'Accounting', tags: ['a'] })
+    expect(out).not.toHaveProperty('webhookConfig')
+  })
+
+  it('guard maps ServiceError invalid to its message', async () => {
+    check.mockResolvedValue(true)
+    const res = await guard(user, 'documentType', 'update', async () => {
+      throw new ServiceError('invalid', 'Too many tags')
+    })
+    expect(res).toEqual(toolError('Too many tags'))
   })
 })

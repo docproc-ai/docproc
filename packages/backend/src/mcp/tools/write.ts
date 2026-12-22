@@ -27,6 +27,7 @@ import {
   DOC_TYPE_NOT_FOUND,
   guard,
   MAX_FILE_BYTES,
+  projectDocumentType,
   requireDocument,
   requireDocumentType,
   toolError,
@@ -41,27 +42,6 @@ const annotations = (a: {
   destructiveHint: boolean
   idempotentHint: boolean
 }) => ({ readOnlyHint: false, openWorldHint: false, ...a })
-
-/** Same picked fields as `get_document_type`; never `webhookConfig`. */
-function projectDocumentType(t: {
-  id: string
-  slug: string
-  name: string
-  schema: unknown
-  slugPattern: string | null
-  modelName: string | null
-  validationInstructions: string | null
-}) {
-  return {
-    id: t.id,
-    slug: t.slug,
-    name: t.name,
-    schema: t.schema,
-    slugPattern: t.slugPattern,
-    modelName: t.modelName,
-    validationInstructions: t.validationInstructions,
-  }
-}
 
 /** Decoded size of an already-validated base64 string. */
 function decodedLength(b64: string): number {
@@ -435,13 +415,32 @@ export function registerWriteTools(
           .describe('Slug template, e.g. {vendor}-{invoice_number}'),
         modelName: z.string().optional(),
         validationInstructions: z.string().optional(),
+        category: z
+          .string()
+          .nullable()
+          .optional()
+          .describe(
+            'Single category, e.g. "Accounting"; empty or null for none',
+          ),
+        tags: z
+          .array(z.string())
+          .optional()
+          .describe('Free-form tags; they are normalized (lowercase, trimmed)'),
       },
       annotations: annotations({
         destructiveHint: false,
         idempotentHint: false,
       }),
     },
-    async ({ name, schema, slugPattern, modelName, validationInstructions }) =>
+    async ({
+      name,
+      schema,
+      slugPattern,
+      modelName,
+      validationInstructions,
+      category,
+      tags,
+    }) =>
       guard(caller, 'documentType', 'create', async () => {
         const created = await createDocumentType({
           name,
@@ -449,6 +448,8 @@ export function registerWriteTools(
           slugPattern,
           modelName,
           validationInstructions,
+          category,
+          tags,
           createdBy: caller.id,
         })
         return toolJson(projectDocumentType(created))
@@ -460,7 +461,7 @@ export function registerWriteTools(
     {
       title: 'Update document type',
       description:
-        "Change a document type's name, schema, slug pattern, model or validation instructions. Only the fields you pass are changed. Requires role: admin.",
+        "Change a document type's name, schema, slug pattern, model, validation instructions, category or tags. Only the fields you pass are changed; null or empty category clears it, and tags replaces the whole list. Requires role: admin.",
       inputSchema: {
         documentType: z.string().describe('Document type slug or id'),
         name: z.string().min(1).optional(),
@@ -468,6 +469,15 @@ export function registerWriteTools(
         slugPattern: z.string().optional(),
         modelName: z.string().optional(),
         validationInstructions: z.string().optional(),
+        category: z
+          .string()
+          .nullable()
+          .optional()
+          .describe('Category; null or empty clears it'),
+        tags: z
+          .array(z.string())
+          .optional()
+          .describe('Replaces the whole tag list; [] removes all tags'),
       },
       annotations: annotations({ destructiveHint: true, idempotentHint: true }),
     },
@@ -478,6 +488,8 @@ export function registerWriteTools(
       slugPattern,
       modelName,
       validationInstructions,
+      category,
+      tags,
     }) =>
       guard(caller, 'documentType', 'update', async () => {
         const existing = await requireDocumentType(documentType)
@@ -487,6 +499,8 @@ export function registerWriteTools(
           slugPattern,
           modelName,
           validationInstructions,
+          category,
+          tags,
           updatedBy: caller.id,
         })
         if (!updated) return toolError(DOC_TYPE_NOT_FOUND)
