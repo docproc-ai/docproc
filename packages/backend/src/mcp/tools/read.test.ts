@@ -188,6 +188,12 @@ describe('read tools', () => {
       ])
     })
 
+    it('a tag that normalizes to empty means no tag filter', async () => {
+      const all = (await list({})).map((t) => t.slug)
+      expect((await list({ tag: '' })).map((t) => t.slug)).toEqual(all)
+      expect((await list({ tag: '--' })).map((t) => t.slug)).toEqual(all)
+    })
+
     it('matches category ignoring case', async () => {
       expect(
         (await list({ category: 'accounting' })).map((t) => t.slug),

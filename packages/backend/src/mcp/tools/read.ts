@@ -76,7 +76,9 @@ export function registerReadTools(server: McpServer, caller: McpCaller): void {
       guard(caller, 'documentType', 'list', async () => {
         const wantCategory =
           category === undefined ? undefined : normalizeCategory(category)
-        const wantTag = tag === undefined ? undefined : normalizeTag(tag)
+        // A tag that normalizes to '' (e.g. "" or "--") means no tag filter
+        const wantTag =
+          (tag === undefined ? '' : normalizeTag(tag)) || undefined
         const types = (await getDocumentTypes()).filter((t) => {
           if (
             wantCategory !== undefined &&
