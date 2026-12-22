@@ -1,4 +1,4 @@
-import { claimForProcessing } from '../lib/db/document-status'
+import { claimForProcessing, releaseRun } from '../lib/db/document-status'
 import {
   DISCARDED_NOTE,
   getBatchWithJobs,
@@ -116,7 +116,28 @@ export async function processBatchInBackground(
           startedAt: new Date(),
           runId: claim.runId,
         })
-        if (started) emitJobStarted(jobId, documentId, documentTypeId, batchId)
+        if (!started) {
+          // cancelJob landed after getJob: free the claim and skip the document.
+          try {
+            await releaseRun(documentId, claim.runId)
+          } catch (releaseError) {
+            console.error(
+              `[batch] failed to release run for ${documentId}:`,
+              releaseError,
+            )
+          }
+          skipped++
+          await updateBatchProgress(batchId, completed, failed + skipped)
+          emitBatchProgress(
+            batchId,
+            documentTypeId,
+            completed,
+            failed + skipped,
+            documentIds.length,
+          )
+          return false
+        }
+        emitJobStarted(jobId, documentId, documentTypeId, batchId)
         return { runId: claim.runId }
       },
       async (_completedCount, total, documentId, error, discarded) => {

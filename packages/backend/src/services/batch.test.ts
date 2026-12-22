@@ -178,6 +178,34 @@ describe('processBatchInBackground', () => {
     )
   })
 
+  it('job cancelled between getJob and processing → run released, document not extracted', async () => {
+    vi.mocked(claimForProcessing).mockResolvedValue(
+      asAny({ runId: 'r5', unapproved: false, document: {} }),
+    )
+    // cancelJob landed after getJob: the job is terminal, so the update is refused.
+    vi.mocked(updateJobStatus).mockResolvedValue(undefined)
+    await processBatchInBackground('b1', 't1', ['d1'], undefined, 1)
+    expect(processAndSaveDocument).not.toHaveBeenCalled()
+    expect(releaseRun).toHaveBeenCalledWith('d1', 'r5')
+    expect(emitJobStarted).not.toHaveBeenCalled()
+    expect(updateBatchProgress).toHaveBeenLastCalledWith('b1', 0, 1)
+    expect(emitBatchCompleted).toHaveBeenCalledWith('b1', 't1', 0, 1, 1)
+  })
+
+  it('a failing release after a late cancel is logged, and the batch still completes', async () => {
+    vi.mocked(claimForProcessing).mockResolvedValue(
+      asAny({ runId: 'r6', unapproved: false, document: {} }),
+    )
+    vi.mocked(updateJobStatus).mockResolvedValue(undefined)
+    vi.mocked(releaseRun).mockRejectedValueOnce(new Error('db down'))
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+    await processBatchInBackground('b1', 't1', ['d1'], undefined, 1)
+    expect(processAndSaveDocument).not.toHaveBeenCalled()
+    expect(emitBatchCompleted).toHaveBeenCalled()
+    expect(emitBatchFailed).not.toHaveBeenCalled()
+    err.mockRestore()
+  })
+
   it('releases the run when processing throws', async () => {
     vi.mocked(claimForProcessing).mockResolvedValue(
       asAny({ runId: 'r9', unapproved: false, document: {} }),
