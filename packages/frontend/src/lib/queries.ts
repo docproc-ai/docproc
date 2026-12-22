@@ -10,6 +10,12 @@ export class PermissionError extends Error {
   }
 }
 
+// Builds an Error from the server's `{ error }` text when present, else the fallback message (callers throw it)
+async function apiError(res: Response, fallback: string): Promise<Error> {
+  const body = await res.json().catch(() => null)
+  return new Error(typeof body?.error === 'string' ? body.error : fallback)
+}
+
 // Helper to handle API errors - returns never to help TypeScript narrow types
 async function handleApiError(
   res: Response,
@@ -79,7 +85,7 @@ export function useCreateDocumentType() {
       modelName?: string | null
     }) => {
       const res = await api.api['document-types'].$post({ json: data })
-      if (!res.ok) throw new Error('Failed to create document type')
+      if (!res.ok) throw await apiError(res, 'Failed to create document type')
       return res.json()
     },
     onSuccess: () => {
@@ -104,13 +110,15 @@ export function useUpdateDocumentType() {
         modelName?: string | null
         slugPattern?: string | null
         webhookConfig?: Record<string, unknown> | null
+        category?: string | null
+        tags?: string[]
       }
     }) => {
       const res = await api.api['document-types'][':slugOrId'].$put({
         param: { slugOrId },
         json: data,
       })
-      if (!res.ok) throw new Error('Failed to update document type')
+      if (!res.ok) throw await apiError(res, 'Failed to update document type')
       return res.json()
     },
     onSuccess: (_, variables) => {

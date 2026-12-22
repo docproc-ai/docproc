@@ -1,3 +1,4 @@
+import { normalizeCategory, normalizeTags } from '@docproc/backend/src/lib/tags'
 import { useNavigate, useParams, useRouter } from '@tanstack/react-router'
 import { ArrowLeft, Loader2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
@@ -8,6 +9,10 @@ import { Card, CardContent, CardHeader } from '@/components/ui/card'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Skeleton } from '@/components/ui/skeleton'
 import type { WebhookConfig } from '@/components/webhook-config'
+import {
+  type DocumentTypeFormData,
+  documentTypeFormChanged,
+} from '@/lib/document-type-form'
 import {
   useDeleteDocumentType,
   useDocumentType,
@@ -28,43 +33,17 @@ export default function DocumentTypeSettingsPage() {
   const updateDocumentType = useUpdateDocumentType()
   const deleteDocumentType = useDeleteDocumentType()
 
-  const [formData, setFormData] = useState<{
-    name: string
-    validationInstructions: string
-    modelName: string
-    slugPattern: string
-    schema: JsonSchema
-    webhookConfig: WebhookConfig | null
-    isValid: boolean
-  } | null>(null)
+  const [formData, setFormData] = useState<
+    (DocumentTypeFormData & { isValid: boolean }) | null
+  >(null)
 
   const [error, setError] = useState<string | null>(null)
   const [hasChanges, setHasChanges] = useState(false)
 
-  // Track changes by comparing with initial data
+  // Track changes by comparing with the saved type
   useEffect(() => {
     if (docType && formData) {
-      const hasNameChange = formData.name !== docType.name
-      const hasInstructionsChange =
-        (formData.validationInstructions || '') !==
-        (docType.validationInstructions || '')
-      const hasModelChange =
-        (formData.modelName || '') !== (docType.modelName || '')
-      const hasSlugPatternChange =
-        (formData.slugPattern || '') !== (docType.slugPattern || '')
-      const hasSchemaChange =
-        JSON.stringify(formData.schema) !== JSON.stringify(docType.schema)
-      const hasWebhookChange =
-        JSON.stringify(formData.webhookConfig) !==
-        JSON.stringify(docType.webhookConfig || null)
-      setHasChanges(
-        hasNameChange ||
-          hasInstructionsChange ||
-          hasModelChange ||
-          hasSlugPatternChange ||
-          hasSchemaChange ||
-          hasWebhookChange,
-      )
+      setHasChanges(documentTypeFormChanged(docType, formData))
     }
   }, [docType, formData])
 
@@ -89,6 +68,8 @@ export default function DocumentTypeSettingsPage() {
             string,
             unknown
           > | null,
+          category: normalizeCategory(formData.category),
+          tags: normalizeTags(formData.tags),
         },
       })
 
@@ -220,6 +201,8 @@ export default function DocumentTypeSettingsPage() {
       <ScrollArea className="flex-grow">
         <main className="p-6 pb-96">
           <DocumentTypeForm
+            key={docType.updatedAt}
+            showOrganization
             initialData={{
               name: docType.name,
               validationInstructions: docType.validationInstructions || null,
@@ -227,6 +210,8 @@ export default function DocumentTypeSettingsPage() {
               slugPattern: docType.slugPattern || null,
               schema: docType.schema as JsonSchema,
               webhookConfig: docType.webhookConfig as WebhookConfig | null,
+              category: docType.category,
+              tags: docType.tags,
             }}
             onFormDataChange={setFormData}
           />

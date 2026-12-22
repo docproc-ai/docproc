@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { CategoryInput } from '@/components/category-input'
 import Editor from '@/components/editor'
 import { SchemaEditorTab } from '@/components/editor-tabs'
 import { ModelSelector } from '@/components/model-selector'
 import { type JsonSchema, SchemaBuilder } from '@/components/schema-builder'
+import { TagInput } from '@/components/tag-input'
 import {
   Card,
   CardContent,
@@ -17,6 +19,8 @@ import {
   type WebhookConfig,
   WebhookConfigComponent,
 } from '@/components/webhook-config'
+import { allCategories, allTags } from '@/lib/document-type-grouping'
+import { useDocumentTypes } from '@/lib/queries'
 
 interface DocumentTypeFormProps {
   initialData?: {
@@ -26,7 +30,11 @@ interface DocumentTypeFormProps {
     slugPattern: string | null
     schema: JsonSchema
     webhookConfig?: WebhookConfig | null
+    category?: string | null
+    tags?: string[]
   }
+  /** Show the Category and Tags fields (settings page only). */
+  showOrganization?: boolean
   onFormDataChange?: (formData: {
     name: string
     validationInstructions: string
@@ -34,6 +42,8 @@ interface DocumentTypeFormProps {
     slugPattern: string
     schema: JsonSchema
     webhookConfig: WebhookConfig | null
+    category: string
+    tags: string[]
     isValid: boolean
   }) => void
 }
@@ -54,7 +64,17 @@ const defaultSchema: JsonSchema = {
 export function DocumentTypeForm({
   initialData,
   onFormDataChange,
+  showOrganization = false,
 }: DocumentTypeFormProps) {
+  const { data: existingTypes } = useDocumentTypes()
+  const categorySuggestions = useMemo(
+    () => allCategories(existingTypes ?? []),
+    [existingTypes],
+  )
+  const tagSuggestions = useMemo(
+    () => allTags(existingTypes ?? []),
+    [existingTypes],
+  )
   const [name, setName] = useState(initialData?.name || '')
   const [validationInstructions, setValidationInstructions] = useState(
     initialData?.validationInstructions || '',
@@ -67,6 +87,9 @@ export function DocumentTypeForm({
   const [webhookConfig, setWebhookConfig] = useState<WebhookConfig | null>(
     initialData?.webhookConfig || null,
   )
+
+  const [category, setCategory] = useState(initialData?.category || '')
+  const [tags, setTags] = useState<string[]>(initialData?.tags ?? [])
 
   const isValid = !!name
 
@@ -88,6 +111,8 @@ export function DocumentTypeForm({
         slugPattern,
         schema,
         webhookConfig,
+        category,
+        tags,
         isValid,
       })
     }
@@ -98,6 +123,8 @@ export function DocumentTypeForm({
     slugPattern,
     schema,
     webhookConfig,
+    category,
+    tags,
     isValid,
     onFormDataChange,
   ])
@@ -141,6 +168,31 @@ export function DocumentTypeForm({
               model ID.
             </p>
           </div>
+          {showOrganization && (
+            <>
+              <div className="space-y-2">
+                <Label htmlFor="category">Category (optional)</Label>
+                <CategoryInput
+                  id="category"
+                  value={category}
+                  onChange={setCategory}
+                  suggestions={categorySuggestions}
+                />
+                <p className="text-xs text-muted-foreground">
+                  Groups this type on the document types list. Pick an existing
+                  category or type a new one.
+                </p>
+              </div>
+              <div className="space-y-2">
+                <Label>Tags (optional)</Label>
+                <TagInput
+                  value={tags}
+                  onChange={setTags}
+                  suggestions={tagSuggestions}
+                />
+              </div>
+            </>
+          )}
           <div className="space-y-2">
             <Label htmlFor="slugPattern">
               Document Slug Pattern (optional)
