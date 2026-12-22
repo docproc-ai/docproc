@@ -110,6 +110,18 @@ describe('updateDocumentWithWebhooks', () => {
     expect(transition.mock.calls[0][2]).toMatchObject({ clearMarker: true })
   })
 
+  it.each([
+    ['rejected', 'processed'],
+    ['pending', 'processed'],
+    ['processed', 'approved'],
+  ] as const)('a human status change to %s (from %s) cancels a running extraction (clearMarker)', async (status, from) => {
+    transition.mockResolvedValue({ changed: true, document: asAny(base) })
+    await updateDocumentWithWebhooks(asAny({ ...base, status: from }), {
+      status,
+    })
+    expect(transition.mock.calls[0][2]).toMatchObject({ clearMarker: true })
+  })
+
   it('unapprove uses statusIs approved and fires document.unapproved only when changed', async () => {
     const doc = asAny({ ...base, status: 'approved' })
     const updated = asAny({ ...base, status: 'processed' })

@@ -201,12 +201,14 @@ async function applyUpdate(
   }
 
   set.status = status
+  // An explicit human status change cancels any in-flight extraction, so a
+  // late result can't overwrite the reviewer's decision.
+  set.clearMarker = true
   let guard: StatusGuard
   let event: WebhookEvent | undefined
   if (status === 'approved') {
     guard = { statusNot: 'approved' }
     event = 'document.approved'
-    set.clearMarker = true
   } else if (doc.status === 'approved') {
     guard = { statusIs: 'approved' }
     event = 'document.unapproved'

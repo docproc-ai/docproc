@@ -22,8 +22,14 @@ vi.mock('../../db', async () => {
   return { db: drizzle({ client, schema }), schema, client }
 })
 
+vi.mock('../webhooks', () => ({
+  triggerWebhook: vi.fn(),
+  triggerWebhookAsync: vi.fn(),
+}))
+
 import * as dbModule from '../../db'
 import { document, documentType } from '../../db/schema/app'
+import { updateDocumentWithWebhooks } from '../../services/documents'
 import { ServiceError } from '../../services/errors'
 import {
   cancelProcessing,
@@ -152,6 +158,19 @@ describe.skipIf(!TEST_DB)('document status primitives (Postgres)', () => {
     const res = await saveRunResult(id, runId, { status: 'processed' })
     expect(res.changed).toBe(false)
     expect((await load(id)).status).toBe('pending')
+  })
+
+  it('a human reject mid-run cancels it: the late saveRunResult is discarded', async () => {
+    const id = await newDoc('processed')
+    const { runId } = await claimForProcessing(id)
+    const rejected = await updateDocumentWithWebhooks(await load(id), {
+      status: 'rejected',
+    })
+    expect(rejected.changed).toBe(true)
+    expect(rejected.document?.processingRunId).toBeNull()
+    const res = await saveRunResult(id, runId, { status: 'processed' })
+    expect(res.changed).toBe(false)
+    expect((await load(id)).status).toBe('rejected')
   })
 
   it('saveRunResult with a stale runId after a re-claim is rejected', async () => {
