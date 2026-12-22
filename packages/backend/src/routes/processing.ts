@@ -427,10 +427,11 @@ Remember: Output ONLY valid JSON that matches this schema. No explanatory text. 
           const imageData =
             imageContent.type === 'image' ? imageContent.image : ''
 
+          const runSignal = AbortSignal.any([c.req.raw.signal, deadline])
           const result = streamText({
             model: openrouterProvider(streamingContext.modelName),
             system: streamingContext.systemPrompt,
-            abortSignal: AbortSignal.any([c.req.raw.signal, deadline]),
+            abortSignal: runSignal,
             messages: [
               {
                 role: 'user',
@@ -458,6 +459,26 @@ Remember: Output ONLY valid JSON that matches this schema. No explanatory text. 
                 data: JSON.stringify(parsed),
               })
             }
+          }
+
+          // AI SDK v6 does not throw on abort: the text stream just ends, and
+          // the truncated text would still parse. An aborted run never saves.
+          if (runSignal.aborted) {
+            const reason = deadline.aborted
+              ? 'Extraction timed out'
+              : 'Client disconnected'
+            const updated = await updateJobStatus(job.id, 'failed', {
+              error: reason,
+              completedAt: new Date(),
+            })
+            if (updated) {
+              emitJobFailed(job.id, documentId, doc.documentTypeId, reason)
+            }
+            // The client may be gone; a failed write must not escape.
+            await stream
+              .writeSSE({ event: 'error', data: reason })
+              .catch(() => {})
+            return
           }
 
           const finalData = safeParseJson(fullText)

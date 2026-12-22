@@ -20,10 +20,14 @@ vi.mock('../services/documents', () => ({
 }))
 vi.mock('../lib/webhooks', () => ({ triggerWebhookAsync: vi.fn() }))
 vi.mock('../lib/db/document-operations', () => ({ getDocument: vi.fn() }))
+// Mutable so a test can shorten the run deadline (deadline = stale - 60s).
+const staleMs = vi.hoisted(() => ({ value: 600_000 }))
 vi.mock('../lib/db/document-status', () => ({
   claimForProcessing: vi.fn(),
   releaseRun: vi.fn(),
-  PROCESSING_STALE_MS: 600_000,
+  get PROCESSING_STALE_MS() {
+    return staleMs.value
+  },
 }))
 vi.mock('../lib/db/job-operations', () => ({
   DISCARDED_NOTE: 'discarded-note',
@@ -57,6 +61,7 @@ import { claimForProcessing, releaseRun } from '../lib/db/document-status'
 import { createJob, updateJobStatus } from '../lib/db/job-operations'
 import { prepareDocumentForStreaming } from '../lib/processing'
 import { triggerWebhookAsync } from '../lib/webhooks'
+import { emitJobFailed } from '../lib/websocket'
 import { ServiceError } from '../services/errors'
 import { processingRoutes } from './processing'
 
@@ -101,8 +106,30 @@ function context(updateResult: object = { discarded: false, document: null }) {
   }
 }
 
+/**
+ * Like the AI SDK v6: on abort the textStream does NOT throw, it just ends.
+ * Yields a complete JSON object first so a save would be possible.
+ */
+function endsQuietlyOnAbort(onSignal?: (s: AbortSignal) => void) {
+  return ((opts: { abortSignal?: AbortSignal }) => {
+    const signal = opts.abortSignal as AbortSignal
+    onSignal?.(signal)
+    return {
+      textStream: (async function* () {
+        yield '{"a":1}'
+        if (!signal.aborted) {
+          await new Promise<void>((resolve) =>
+            signal.addEventListener('abort', () => resolve()),
+          )
+        }
+      })(),
+    }
+  }) as never
+}
+
 beforeEach(() => {
   vi.resetAllMocks()
+  staleMs.value = 600_000
   vi.mocked(claimForProcessing).mockResolvedValue(
     asAny({ runId: 'run-1', unapproved: false, document: doc }),
   )
@@ -235,23 +262,15 @@ describe('POST /process/stream marker lifetime', () => {
     expect(text).toContain('event: complete')
   })
 
-  it('client abort → abortSignal aborts, releaseRun called, no complete event', async () => {
-    vi.mocked(prepareDocumentForStreaming).mockResolvedValue(asAny(context()))
+  it('client abort (stream ends normally, as in SDK v6) → nothing saved, job failed, marker released', async () => {
+    const ctx = context()
+    vi.mocked(prepareDocumentForStreaming).mockResolvedValue(asAny(ctx))
     let received: AbortSignal | undefined
-    vi.mocked(streamText).mockImplementation(((opts: {
-      abortSignal?: AbortSignal
-    }) => {
-      received = opts.abortSignal
-      return {
-        textStream: (async function* () {
-          yield '{"a":'
-          await new Promise<void>((resolve) =>
-            received?.addEventListener('abort', () => resolve()),
-          )
-          throw new DOMException('aborted', 'AbortError')
-        })(),
-      }
-    }) as never)
+    vi.mocked(streamText).mockImplementation(
+      endsQuietlyOnAbort((s) => {
+        received = s
+      }),
+    )
 
     const ac = new AbortController()
     const res = await post({}, { signal: ac.signal })
@@ -265,6 +284,56 @@ describe('POST /process/stream marker lifetime', () => {
     await vi.waitFor(() =>
       expect(releaseRun).toHaveBeenCalledWith(DOC_ID, 'run-1'),
     )
+    expect(ctx.updateDocumentOnComplete).not.toHaveBeenCalled()
     expect(text).not.toContain('event: complete')
+    expect(updateJobStatus).toHaveBeenCalledWith(
+      'job-1',
+      'failed',
+      expect.objectContaining({ error: 'Client disconnected' }),
+    )
+    expect(updateJobStatus).not.toHaveBeenCalledWith(
+      'job-1',
+      'completed',
+      expect.anything(),
+    )
+    expect(emitJobFailed).toHaveBeenCalledWith(
+      'job-1',
+      DOC_ID,
+      'type-1',
+      'Client disconnected',
+    )
+  })
+
+  it('run deadline fires mid-stream → nothing saved, job failed "Extraction timed out", SSE error', async () => {
+    staleMs.value = 60_000 + 30 // deadline = 30 ms
+    const ctx = context()
+    vi.mocked(prepareDocumentForStreaming).mockResolvedValue(asAny(ctx))
+    vi.mocked(streamText).mockImplementation(endsQuietlyOnAbort())
+
+    const text = await (await post()).text()
+    expect(ctx.updateDocumentOnComplete).not.toHaveBeenCalled()
+    expect(text).not.toContain('event: complete')
+    expect(text).toContain('event: error')
+    expect(text).toContain('Extraction timed out')
+    expect(updateJobStatus).toHaveBeenCalledWith(
+      'job-1',
+      'failed',
+      expect.objectContaining({ error: 'Extraction timed out' }),
+    )
+    expect(releaseRun).toHaveBeenCalledWith(DOC_ID, 'run-1')
+  })
+
+  it('aborted run whose job was already cancelled → no job:failed event', async () => {
+    staleMs.value = 60_000 + 30
+    vi.mocked(prepareDocumentForStreaming).mockResolvedValue(asAny(context()))
+    vi.mocked(streamText).mockImplementation(endsQuietlyOnAbort())
+    vi.mocked(updateJobStatus).mockImplementation((async (
+      _id: string,
+      status: string,
+    ) => (status === 'failed' ? undefined : { id: 'job-1' })) as never)
+
+    await (await post()).text()
+    expect(emitJobFailed).not.toHaveBeenCalled()
+    expect(releaseRun).toHaveBeenCalledWith(DOC_ID, 'run-1')
   })
 })
