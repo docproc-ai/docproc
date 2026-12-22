@@ -534,9 +534,9 @@ A refused stream request returns a plain 409 before any job or WebSocket event e
 - MCP `process_document` returns `discarded` in its result.
 - The in-memory job ends `completed` with the note `discarded: document approved, cancelled or superseded during extraction`.
 
-**Cancel.** `POST /api/documents/{id}/cancel-processing` (session auth, `document:update`) clears the marker, fails that run's active in-memory job (`Cancelled by user`, `job:failed` event) and returns the document. The run's later save is discarded. Cancelling a job or batch clears the markers of its in-flight documents too. Job statuses `completed` and `failed` are final and can never move to another state.
+**Cancel.** `POST /api/documents/{id}/cancel-processing` (session auth, `document:update`) clears the marker, fails that run's active in-memory job (`Cancelled by user`, `job:failed` event) and returns the document. The run's later save is discarded. Cancelling a job or batch clears the markers of its in-flight documents too. An explicit human status change (approve, unapprove, reject, reset to pending, single or bulk) and a hand edit of the extracted data also cancel a running extraction. Job statuses `completed` and `failed` are final and can never move to another state.
 
-**Release.** A run always frees its own marker (never a newer run's) on error, abort and parse failure. The stream route passes the client's disconnect signal to the model call, so closing the tab stops the run and frees the document at once. Every AI call also has a deadline of 9 minutes, so a run ends before its marker can expire.
+**Release.** A run always frees its own marker (never a newer run's) on error, abort and parse failure. The stream route passes the client's disconnect signal to the model call, so closing the tab stops the run and frees the document at once. Every AI call also has a deadline of 9 minutes, so a run ends before its marker can expire. An interrupted run (client disconnect, Stop, or the deadline) saves nothing, even if part of the result had already streamed: its job fails with `Client disconnected` or `Extraction timed out` and the document keeps its previous state.
 
 ## API Endpoints
 

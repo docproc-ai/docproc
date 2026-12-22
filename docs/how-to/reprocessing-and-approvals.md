@@ -10,6 +10,8 @@ When the AI starts extracting a document, DocProc marks it as in progress. You'l
 
 The banner goes away when the extraction finishes, is cancelled, or the document is approved. If something crashes and nothing ever clears the marker, DocProc treats it as abandoned after **10 minutes**, and the document is free again. Closing the tab while a stream is running also frees it right away.
 
+An interrupted extraction saves nothing. Whether you close the tab, click **Stop**, or the extraction hits its 9-minute limit, the document keeps its previous data and status, even if part of the result was already on screen, and you can click **Process** again at once.
+
 While a document is in progress you can still review it, edit it and approve it. Nothing is locked.
 
 ## Approve a document while it's still extracting
@@ -20,7 +22,7 @@ Click **Approve anyway**. The extraction is stopped, your current data is approv
 
 ## Cancel an extraction
 
-Click **Cancel extraction** when the AI is stuck or you'd rather fill the document in by hand. The document goes back to being idle with whatever data it had before. Editing and saving the data by hand cancels a running extraction too, so a late result can't overwrite what you typed.
+Click **Cancel extraction** when the AI is stuck or you'd rather fill the document in by hand. The document goes back to being idle with whatever data it had before. Editing and saving the data by hand cancels a running extraction too, so a late result can't overwrite what you typed. So does any status change you make yourself (approve, reject, reset to pending), so a late result can't overwrite your decision.
 
 Use **Approve anyway** when the data on screen is good. Use **Cancel extraction** when you want to start over or enter data yourself.
 
@@ -50,7 +52,7 @@ curl -X POST "$DOCPROC_URL/api/process/$DOCUMENT_ID" \
   -d '{}'
 ```
 
-**Reprocess an approved document** by adding `unapprove`. The same flag works on the stream (`POST /api/process/stream`, with `documentId` in the body) and on batches (`POST /api/batches`):
+**Reprocess an approved document** by adding `unapprove`. The same flag works on the stream (`POST /api/process/stream`, with `documentId` in the body) and on batches (`POST /api/batches`). Batches need a signed-in session; the API key doesn't work there. For a single document:
 
 ```bash
 curl -X POST "$DOCPROC_URL/api/process/$DOCUMENT_ID" \
@@ -60,7 +62,7 @@ curl -X POST "$DOCPROC_URL/api/process/$DOCUMENT_ID" \
 
 The response includes `extractedData`, `status` and `discarded`. If `discarded` is `true`, `extractedData` and `status` are what's actually saved.
 
-**Cancel an extraction.** This endpoint needs a signed-in session, not the API key. Pass your session cookie:
+**Cancel an extraction.** This endpoint needs a signed-in session, not the API key. Pass your session cookie: `$SESSION_COOKIE` is the `better-auth.session_token=…` cookie your browser holds after signing in (named `__Secure-better-auth.session_token` when the server runs on HTTPS), copied from the browser's developer tools.
 
 ```bash
 curl -X POST "$DOCPROC_URL/api/documents/$DOCUMENT_ID/cancel-processing" \
