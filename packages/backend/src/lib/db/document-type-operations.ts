@@ -3,14 +3,22 @@
  * Context-free - can be called from API routes or background jobs
  */
 
-import { and, asc, count, eq } from 'drizzle-orm'
+import { and, asc, count, desc, eq, isNotNull, ne, sql } from 'drizzle-orm'
 import { db } from '../../db'
 import type {
   DocumentTypeInsert,
   DocumentTypeSelect,
 } from '../../db/schema/app'
 import { document, documentType } from '../../db/schema/app'
+import { ServiceError } from '../../services/errors'
 import { generateSlug } from '../generate-slug'
+import {
+  categoryError,
+  normalizeCategory,
+  normalizeTags,
+  resolveCategory,
+  tagsError,
+} from '../tags'
 import {
   createSafeWebhookConfig,
   type DocumentWebhookConfig,
@@ -28,6 +36,8 @@ export interface CreateDocumentTypeData {
   validationInstructions?: string | null
   modelName?: string | null
   slugPattern?: string | null
+  category?: string | null
+  tags?: string[]
   createdBy?: string | null
 }
 
@@ -38,6 +48,8 @@ export interface UpdateDocumentTypeData {
   validationInstructions?: string | null
   modelName?: string | null
   slugPattern?: string | null
+  category?: string | null
+  tags?: string[]
   updatedBy?: string | null
 }
 
@@ -218,6 +230,42 @@ export async function getDocumentTypeBySlugOrId(
   return getDocumentTypeBySlug(slugOrId)
 }
 
+function validTags(raw: string[]): string[] {
+  const tags = normalizeTags(raw)
+  const error = tagsError(tags)
+  if (error) throw new ServiceError('invalid', error)
+  return tags
+}
+
+type Executor = Pick<typeof db, 'select'>
+
+/**
+ * Validates a category and picks its stored spelling. `existing` is the
+ * distinct categories of other types, most-used spelling first.
+ */
+async function resolveCategoryInput(
+  executor: Executor,
+  raw: string | null,
+  ownId: string | null,
+  own: string | null,
+) {
+  const input = normalizeCategory(raw)
+  const error = categoryError(input)
+  if (error) throw new ServiceError('invalid', error)
+  const rows = await executor
+    .select({ category: documentType.category })
+    .from(documentType)
+    .where(
+      ownId
+        ? and(isNotNull(documentType.category), ne(documentType.id, ownId))
+        : isNotNull(documentType.category),
+    )
+    .groupBy(documentType.category)
+    .orderBy(desc(count()), asc(documentType.category))
+  const existing = rows.flatMap((r) => (r.category ? [r.category] : []))
+  return resolveCategory(input, own, existing)
+}
+
 /**
  * Create a new document type
  * Encrypts sensitive webhook header values before storing
@@ -234,6 +282,14 @@ export async function createDocumentType(
       )
     : null
 
+  const tags = validTags(data.tags ?? [])
+  const { category } = await resolveCategoryInput(
+    db,
+    data.category ?? null,
+    null,
+    null,
+  )
+
   const [result] = await db
     .insert(documentType)
     .values({
@@ -244,6 +300,8 @@ export async function createDocumentType(
       validationInstructions: data.validationInstructions || null,
       modelName: data.modelName || null,
       slugPattern: data.slugPattern || null,
+      category,
+      tags,
       createdBy: data.createdBy || null,
     })
     .returning()
@@ -296,11 +354,42 @@ export async function updateDocumentType(
   if (data.slugPattern !== undefined) updateData.slugPattern = data.slugPattern
   if (data.updatedBy !== undefined) updateData.updatedBy = data.updatedBy
 
-  const [result] = await db
-    .update(documentType)
-    .set(updateData)
-    .where(eq(documentType.id, id))
-    .returning()
+  if (data.tags !== undefined) updateData.tags = validTags(data.tags)
+
+  const result = await db.transaction(async (tx) => {
+    let recase: { category: string } | null = null
+    if (data.category !== undefined) {
+      const [own] = await tx
+        .select({ category: documentType.category })
+        .from(documentType)
+        .where(eq(documentType.id, id))
+        .for('update')
+      if (!own) return null
+      const resolved = await resolveCategoryInput(
+        tx,
+        data.category,
+        id,
+        own.category,
+      )
+      updateData.category = resolved.category
+      if (resolved.recase && resolved.category)
+        recase = { category: resolved.category }
+    }
+
+    if (recase) {
+      await tx
+        .update(documentType)
+        .set({ category: recase.category })
+        .where(sql`lower(${documentType.category}) = lower(${recase.category})`)
+    }
+
+    const [row] = await tx
+      .update(documentType)
+      .set(updateData)
+      .where(eq(documentType.id, id))
+      .returning()
+    return row
+  })
 
   if (!result) return null
 

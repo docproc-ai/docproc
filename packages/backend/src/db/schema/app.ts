@@ -25,6 +25,8 @@ export const documentType = pgTable('document_type', {
   modelName: text('model_name'),
   // Pattern for generating document slugs, e.g. "{vendor}-{invoice_number}-{id()}"
   slugPattern: text('slug_pattern'),
+  category: text('category'),
+  tags: text('tags').array().notNull().default([]),
   createdAt: timestamp('created_at').defaultNow(),
   updatedAt: timestamp('updated_at')
     .defaultNow()
