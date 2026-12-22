@@ -19,7 +19,7 @@ import * as TanStackQueryProvider from './integrations/tanstack-query/root-provi
 import { authClient, signOut, useSession } from './lib/auth'
 import {
   parseTypeListSearch,
-  type TypeListSearch,
+  type TypeSort,
 } from './lib/document-type-grouping'
 import DocumentTypesPage from './pages/document-types'
 import ProcessLayout from './pages/document-types/[slug]/process'
@@ -333,8 +333,16 @@ const documentTypesRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/document-types',
   // Optional on the route type so plain links to /document-types need no search
-  validateSearch: (search: Record<string, unknown>): Partial<TypeListSearch> =>
-    parseTypeListSearch(search),
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): { q?: string; tags?: string; sort?: TypeSort } => {
+    const p = parseTypeListSearch(search)
+    return {
+      q: p.q || undefined,
+      tags: p.tags.length ? p.tags.join(',') : undefined,
+      sort: p.sort !== 'name' ? p.sort : undefined,
+    }
+  },
   component: () => (
     <AuthGuard>
       <DocumentTypesPage />

@@ -1,4 +1,5 @@
 import { ChevronDown, Tags, X } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -28,6 +29,33 @@ export function DocumentTypeToolbar({
   availableTags: string[]
   onChange: (next: Partial<TypeListSearch>) => void
 }) {
+  // Local input state: the URL commits asynchronously, so a controlled input
+  // bound to it would reset mid-typing. Debounce writes; re-sync on external change.
+  const [input, setInput] = useState(search.q)
+  const lastSent = useRef(search.q)
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const onChangeRef = useRef(onChange)
+  onChangeRef.current = onChange
+
+  useEffect(() => {
+    if (search.q !== lastSent.current) {
+      lastSent.current = search.q
+      clearTimeout(timer.current)
+      setInput(search.q)
+    }
+  }, [search.q])
+
+  useEffect(() => () => clearTimeout(timer.current), [])
+
+  const handleInput = (value: string) => {
+    setInput(value)
+    clearTimeout(timer.current)
+    timer.current = setTimeout(() => {
+      lastSent.current = value
+      onChangeRef.current({ q: value })
+    }, 300)
+  }
+
   const toggleTag = (tag: string, on: boolean) =>
     onChange({
       tags: on ? [...search.tags, tag] : search.tags.filter((t) => t !== tag),
@@ -38,8 +66,8 @@ export function DocumentTypeToolbar({
       <div className="flex flex-wrap items-center gap-3">
         <Input
           placeholder="Search document types..."
-          value={search.q}
-          onChange={(e) => onChange({ q: e.target.value })}
+          value={input}
+          onChange={(e) => handleInput(e.target.value)}
           className="max-w-sm"
         />
         {availableTags.length > 0 && (

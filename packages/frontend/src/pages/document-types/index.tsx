@@ -12,7 +12,8 @@ import {
   Pencil,
   Plus,
 } from 'lucide-react'
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useMemo } from 'react'
+import { useLocalStorage } from 'react-use'
 import { DocumentTypeToolbar } from '@/components/document-type-toolbar'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -35,23 +36,6 @@ import { PermissionError, useDocumentTypes } from '@/lib/queries'
 
 // Document type card with distinctive styling
 const MAX_CARD_TAGS = 3
-
-function readCollapsed(key: string): boolean {
-  try {
-    return localStorage.getItem(key) === '1'
-  } catch {
-    return false
-  }
-}
-
-function writeCollapsed(key: string, collapsed: boolean) {
-  try {
-    if (collapsed) localStorage.setItem(key, '1')
-    else localStorage.removeItem(key)
-  } catch {
-    // storage unavailable; collapse state just won't persist
-  }
-}
 
 function DocumentTypeCard({
   docType,
@@ -103,7 +87,7 @@ function DocumentTypeCard({
               key={tag}
               variant="secondary"
               asChild
-              className="cursor-pointer text-xs"
+              className="cursor-pointer text-xs hover:bg-secondary/80"
             >
               <button
                 type="button"
@@ -228,11 +212,44 @@ function LoadingSkeleton() {
   )
 }
 
+function GroupSection({
+  storageKey,
+  label,
+  count,
+  forceOpen,
+  children,
+}: {
+  storageKey: string
+  label: string
+  count: number
+  forceOpen: boolean
+  children: React.ReactNode
+}) {
+  // react-use's hook tolerates unavailable localStorage
+  const [stored, setStored] = useLocalStorage<boolean>(storageKey, false)
+  const collapsed = !forceOpen && !!stored
+  const Chevron = collapsed ? ChevronRight : ChevronDown
+  return (
+    <section>
+      <button
+        type="button"
+        aria-expanded={!collapsed}
+        disabled={forceOpen}
+        onClick={() => setStored(!stored)}
+        className="mb-4 flex items-center gap-2 text-lg font-semibold enabled:cursor-pointer disabled:cursor-default"
+      >
+        <Chevron className="size-4" />
+        {label} ({count})
+      </button>
+      {!collapsed && children}
+    </section>
+  )
+}
+
 export default function DocumentTypesPage() {
   const rawSearch = useSearch({ from: '/document-types' })
   const search = useMemo(() => parseTypeListSearch(rawSearch), [rawSearch])
   const navigate = useNavigate()
-  const [collapsedTick, setCollapsedTick] = useState(0)
   const { data: documentTypes, isLoading, error } = useDocumentTypes()
   const { data: session } = useSession()
   const userRole =
@@ -262,7 +279,7 @@ export default function DocumentTypesPage() {
           ...(merged.q ? { q: merged.q } : {}),
           ...(merged.tags.length ? { tags: merged.tags.join(',') } : {}),
           ...(merged.sort !== 'name' ? { sort: merged.sort } : {}),
-        } as never,
+        },
         replace: true,
       })
     },
@@ -366,30 +383,18 @@ export default function DocumentTypesPage() {
       ) : result && !result.grouped ? (
         renderGrid(result.groups[0].items)
       ) : (
-        <div className="space-y-8" data-tick={collapsedTick}>
-          {result?.groups.map((group) => {
-            const key = collapseKey(group.key)
-            const collapsed = !filtering && readCollapsed(key)
-            const Chevron = collapsed ? ChevronRight : ChevronDown
-            return (
-              <section key={group.key}>
-                <button
-                  type="button"
-                  aria-expanded={!collapsed}
-                  onClick={() => {
-                    if (filtering) return
-                    writeCollapsed(key, !collapsed)
-                    setCollapsedTick((n) => n + 1)
-                  }}
-                  className="mb-4 flex items-center gap-2 text-lg font-semibold"
-                >
-                  <Chevron className="size-4" />
-                  {group.label} ({group.items.length})
-                </button>
-                {!collapsed && renderGrid(group.items)}
-              </section>
-            )
-          })}
+        <div className="space-y-8">
+          {result?.groups.map((group) => (
+            <GroupSection
+              key={group.key}
+              storageKey={collapseKey(group.key)}
+              label={group.label}
+              count={group.items.length}
+              forceOpen={filtering}
+            >
+              {renderGrid(group.items)}
+            </GroupSection>
+          ))}
         </div>
       )}
     </div>
