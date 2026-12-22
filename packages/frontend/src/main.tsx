@@ -17,6 +17,10 @@ import { Button } from './components/ui/button'
 import { Toaster } from './components/ui/sonner'
 import * as TanStackQueryProvider from './integrations/tanstack-query/root-provider.tsx'
 import { authClient, signOut, useSession } from './lib/auth'
+import {
+  parseTypeListSearch,
+  type TypeListSearch,
+} from './lib/document-type-grouping'
 import DocumentTypesPage from './pages/document-types'
 import ProcessLayout from './pages/document-types/[slug]/process'
 import DocumentEditorPage from './pages/document-types/[slug]/process/[id]'
@@ -328,6 +332,9 @@ const uploadRoute = createRoute({
 const documentTypesRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/document-types',
+  // Optional on the route type so plain links to /document-types need no search
+  validateSearch: (search: Record<string, unknown>): Partial<TypeListSearch> =>
+    parseTypeListSearch(search),
   component: () => (
     <AuthGuard>
       <DocumentTypesPage />

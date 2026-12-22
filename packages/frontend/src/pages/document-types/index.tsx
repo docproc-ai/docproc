@@ -1,6 +1,8 @@
-import { Link } from '@tanstack/react-router'
+import { Link, useNavigate, useSearch } from '@tanstack/react-router'
 import {
   ArrowRight,
+  ChevronDown,
+  ChevronRight,
   File,
   FileCheck,
   FileJson,
@@ -10,7 +12,9 @@ import {
   Pencil,
   Plus,
 } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
+import { DocumentTypeToolbar } from '@/components/document-type-toolbar'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   Card,
@@ -19,20 +23,47 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
-import { Input } from '@/components/ui/input'
 import { authClient, useSession } from '@/lib/auth'
+import {
+  allTags,
+  collapseKey,
+  groupDocumentTypes,
+  parseTypeListSearch,
+  type TypeListSearch,
+} from '@/lib/document-type-grouping'
 import { PermissionError, useDocumentTypes } from '@/lib/queries'
 
 // Document type card with distinctive styling
+const MAX_CARD_TAGS = 3
+
+function readCollapsed(key: string): boolean {
+  try {
+    return localStorage.getItem(key) === '1'
+  } catch {
+    return false
+  }
+}
+
+function writeCollapsed(key: string, collapsed: boolean) {
+  try {
+    if (collapsed) localStorage.setItem(key, '1')
+    else localStorage.removeItem(key)
+  } catch {
+    // storage unavailable; collapse state just won't persist
+  }
+}
+
 function DocumentTypeCard({
   docType,
   canEdit,
   canProcess,
+  onTagClick,
 }: {
   docType: {
     id: string
     name: string
     slug: string
+    tags: string[]
     statusCounts: {
       pending: number
       processed: number
@@ -42,6 +73,7 @@ function DocumentTypeCard({
   }
   canEdit: boolean
   canProcess: boolean
+  onTagClick: (tag: string) => void
 }) {
   // Generate a subtle accent color based on the slug
   const hue =
@@ -63,6 +95,39 @@ function DocumentTypeCard({
         </div>
         <CardTitle className="text-lg line-clamp-2">{docType.name}</CardTitle>
       </CardHeader>
+
+      {docType.tags.length > 0 && (
+        <div className="flex flex-wrap gap-1 px-6">
+          {docType.tags.slice(0, MAX_CARD_TAGS).map((tag) => (
+            <Badge
+              key={tag}
+              variant="secondary"
+              asChild
+              className="cursor-pointer text-xs"
+            >
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  onTagClick(tag)
+                }}
+              >
+                {tag}
+              </button>
+            </Badge>
+          ))}
+          {docType.tags.length > MAX_CARD_TAGS && (
+            <Badge
+              variant="outline"
+              className="text-xs"
+              title={docType.tags.slice(MAX_CARD_TAGS).join(', ')}
+            >
+              +{docType.tags.length - MAX_CARD_TAGS}
+            </Badge>
+          )}
+        </div>
+      )}
 
       <CardContent className="mt-auto flex items-center justify-between py-0">
         <div
@@ -164,7 +229,10 @@ function LoadingSkeleton() {
 }
 
 export default function DocumentTypesPage() {
-  const [search, setSearch] = useState('')
+  const rawSearch = useSearch({ from: '/document-types' })
+  const search = useMemo(() => parseTypeListSearch(rawSearch), [rawSearch])
+  const navigate = useNavigate()
+  const [collapsedTick, setCollapsedTick] = useState(0)
   const { data: documentTypes, isLoading, error } = useDocumentTypes()
   const { data: session } = useSession()
   const userRole =
@@ -185,15 +253,50 @@ export default function DocumentTypesPage() {
     role: userRole as 'admin' | 'user' | 'none',
   })
 
-  const filteredDocumentTypes = useMemo(() => {
-    if (!documentTypes || !search.trim()) return documentTypes
-    const searchLower = search.toLowerCase()
-    return documentTypes.filter(
-      (docType) =>
-        docType.name.toLowerCase().includes(searchLower) ||
-        docType.slug.toLowerCase().includes(searchLower),
-    )
-  }, [documentTypes, search])
+  const updateSearch = useCallback(
+    (next: Partial<TypeListSearch>) => {
+      const merged = { ...search, ...next }
+      navigate({
+        to: '/document-types',
+        search: {
+          ...(merged.q ? { q: merged.q } : {}),
+          ...(merged.tags.length ? { tags: merged.tags.join(',') } : {}),
+          ...(merged.sort !== 'name' ? { sort: merged.sort } : {}),
+        } as never,
+        replace: true,
+      })
+    },
+    [search, navigate],
+  )
+
+  const result = useMemo(
+    () => (documentTypes ? groupDocumentTypes(documentTypes, search) : null),
+    [documentTypes, search],
+  )
+  const availableTags = useMemo(
+    () => (documentTypes ? allTags(documentTypes) : []),
+    [documentTypes],
+  )
+  const filtering = search.q.trim() !== '' || search.tags.length > 0
+
+  const addTag = (tag: string) => {
+    if (!search.tags.includes(tag))
+      updateSearch({ tags: [...search.tags, tag] })
+  }
+
+  const renderGrid = (items: NonNullable<typeof documentTypes>) => (
+    <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+      {items.map((docType) => (
+        <DocumentTypeCard
+          key={docType.id}
+          docType={docType}
+          canEdit={canUpdateDocumentTypes}
+          canProcess={canListDocuments}
+          onTagClick={addTag}
+        />
+      ))}
+    </div>
+  )
 
   return (
     <div className="container mx-auto px-6 py-8">
@@ -214,16 +317,13 @@ export default function DocumentTypesPage() {
         )}
       </div>
 
-      {/* Search */}
+      {/* Toolbar */}
       {documentTypes && documentTypes.length > 0 && (
-        <div className="mb-6">
-          <Input
-            placeholder="Search document types..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className="max-w-sm"
-          />
-        </div>
+        <DocumentTypeToolbar
+          search={search}
+          availableTags={availableTags}
+          onChange={updateSearch}
+        />
       )}
 
       {/* Content */}
@@ -247,28 +347,49 @@ export default function DocumentTypesPage() {
         </div>
       ) : documentTypes && documentTypes.length === 0 ? (
         <EmptyState />
-      ) : filteredDocumentTypes && filteredDocumentTypes.length === 0 ? (
+      ) : result && result.groups.length === 0 ? (
         <div className="flex flex-col items-center justify-center py-20">
           <div className="w-24 h-24 mb-6 flex items-center justify-center">
             <FileText className="size-16 text-muted-foreground" />
           </div>
           <h3 className="font-sans text-xl font-semibold mb-2">
-            No results found
+            No document types match these filters
           </h3>
-          <p className="text-muted-foreground text-center max-w-sm">
-            No document types match "{search}". Try a different search term.
-          </p>
+          <Button
+            variant="outline"
+            className="mt-4"
+            onClick={() => updateSearch({ q: '', tags: [] })}
+          >
+            Clear filters
+          </Button>
         </div>
+      ) : result && !result.grouped ? (
+        renderGrid(result.groups[0].items)
       ) : (
-        <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-          {filteredDocumentTypes?.map((docType) => (
-            <DocumentTypeCard
-              key={docType.id}
-              docType={docType}
-              canEdit={canUpdateDocumentTypes}
-              canProcess={canListDocuments}
-            />
-          ))}
+        <div className="space-y-8" data-tick={collapsedTick}>
+          {result?.groups.map((group) => {
+            const key = collapseKey(group.key)
+            const collapsed = !filtering && readCollapsed(key)
+            const Chevron = collapsed ? ChevronRight : ChevronDown
+            return (
+              <section key={group.key}>
+                <button
+                  type="button"
+                  aria-expanded={!collapsed}
+                  onClick={() => {
+                    if (filtering) return
+                    writeCollapsed(key, !collapsed)
+                    setCollapsedTick((n) => n + 1)
+                  }}
+                  className="mb-4 flex items-center gap-2 text-lg font-semibold"
+                >
+                  <Chevron className="size-4" />
+                  {group.label} ({group.items.length})
+                </button>
+                {!collapsed && renderGrid(group.items)}
+              </section>
+            )
+          })}
         </div>
       )}
     </div>
