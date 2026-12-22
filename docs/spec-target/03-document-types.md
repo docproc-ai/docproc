@@ -24,6 +24,8 @@ interface DocumentType {
   webhookConfig: WebhookConfig         // Unchanged
   validationInstructions: string       // Unchanged
   modelName: string                    // OpenRouter model ID
+  category: string | null              // Single grouping label (max 60 chars), null = Uncategorized
+  tags: string[]                       // Lowercase-hyphenated, max 20 tags of max 40 chars
   // Removed: providerName (always OpenRouter)
   createdAt: Date
   updatedAt: Date

@@ -50,6 +50,7 @@ _Simply define what data you want extracted (using our visual schema builder), t
 - Alternative options: build schemas without the visual editor, or ask AI to create schemas for you
 - Configure field types, validation rules, and structure for your specific use case
 - Set up webhooks for external integrations (optional)
+- Use **categories and tags** to group, filter and sort document types as the list grows
 
 ### 2. Human-in-the-Loop Extraction Workflow
 
@@ -161,6 +162,7 @@ What Claude can do equals your DocProc role, and it is checked on every call. If
 
 ## 📚 How-to guides
 
+- [Organize document types](docs/how-to/organize-document-types.md): group types with categories, add tags, filter and share a filtered view, and set both through the API or MCP
 - [Reprocessing and approvals](docs/how-to/reprocessing-and-approvals.md): approve or cancel while the AI is extracting, reprocess an approved document, and what webhooks receive
 
 ## 🔧 API Reference

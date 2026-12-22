@@ -66,6 +66,8 @@ The token only identifies the user. On every request the server loads the user a
 | `create_document_type` | `documentType:create` | Create a type (admin) |
 | `update_document_type` | `documentType:update` | Update a type (admin) |
 
+`list_document_types` and `get_document_type` return `category` (string or `null`) and `tags` (string array). `list_document_types` takes optional filters `category` (case-insensitive; empty or "Uncategorized" matches types with no category) and `tag` (normalized before matching). `create_document_type` and `update_document_type` accept `category` and `tags`; on update, `tags` replaces the whole list and a null or empty `category` clears it. Invalid values return a tool error.
+
 A refused call returns a tool error that names the role and the missing permission, for example ``this needs documentType:create``.
 
 ### Upload links
