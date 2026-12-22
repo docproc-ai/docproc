@@ -19,18 +19,18 @@ Category and tags are set on the settings page, not when you first create a type
 - Spelling is compared ignoring case: "accounting" and "Accounting" are the same category. If you type a spelling that already exists, DocProc uses the existing one.
 - **Uncategorized** is reserved. Entering it (or leaving the field empty) means "no category".
 - A category can be up to 60 characters.
-- To rename a category, change only the capitalization of it on one type (for example "accounting" to "Accounting"). That renames it for **every** type in that category.
+- Changing only the capitalization of a type's category (for example "accounting" to "Accounting") updates it on **every** type in that category. Renaming a category to a different word means editing each type.
 
 ## Add tags
 
 Use tags for things that cut across categories, such as `finance` or `quarterly`. In **Settings**, type in **Tags (optional)** and press Enter or comma. Pasting `a, b, c` adds three tags.
 
 - Tags are lowercase and hyphenated: "Q1 Report" becomes `q1-report`. Duplicates are dropped.
-- A type can have up to **20** tags, each up to **40** characters. If you go over, saving shows an error message and nothing is changed.
+- A type can have up to **20** tags, each up to **40** characters. The tag field refuses a 21st tag or one over 40 characters and says why, and the category field stops at 60 characters. Only the API and MCP return a `400` error for values over the limits.
 
 ## Find document types
 
-- **Search** matches names. While a search or tag filter is active, collapsed sections open so you see every match.
+- **Search** matches names and slugs. While a search or tag filter is active, collapsed sections open so you see every match.
 - **Tags** opens a menu of all tags in use. Tick several to narrow the list: a type must have **all** the selected tags to show. Remove a tag with the x on its chip, or click a tag on any card to filter by it.
 - **Sort** offers **Name** (the default), **Last updated** and **To review** (most documents waiting for review first).
 
@@ -38,7 +38,7 @@ Search, tag filters and sort are stored in the page URL. To share a filtered vie
 
 ## Use the API
 
-Updating a document type needs a signed-in session, not the API key. Pass your session cookie: `$SESSION_COOKIE` is the `better-auth.session_token=…` cookie your browser holds after signing in (named `__Secure-better-auth.session_token` on HTTPS), copied from the browser's developer tools.
+Updating a document type needs a signed-in session, not the API key. Pass your session cookie: `$SESSION_COOKIE` is the `better-auth.session_token=…` cookie your browser holds after signing in (named `__Secure-better-auth.session_token` when the server runs on HTTPS), copied from the browser's developer tools.
 
 ```bash
 curl -X PUT "$DOCPROC_URL/api/document-types/invoice" \
