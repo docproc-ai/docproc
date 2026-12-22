@@ -64,6 +64,13 @@
       "when": 1795554003964,
       "tag": "0008_giant_sleeper",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797884059620,
+      "tag": "0009_easy_nextwave",
+      "breakpoints": true
     }
   ]
 }

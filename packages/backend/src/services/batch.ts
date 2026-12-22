@@ -1,4 +1,6 @@
+import { claimForProcessing, releaseRun } from '../lib/db/document-status'
 import {
+  DISCARDED_NOTE,
   getBatchWithJobs,
   getJob,
   getJobsByBatchId,
@@ -7,6 +9,7 @@ import {
   updateJobStatus,
 } from '../lib/db/job-operations'
 import { processDocumentBatch } from '../lib/processing/batch-processor'
+import { triggerWebhookAsync } from '../lib/webhooks'
 import {
   emitBatchCompleted,
   emitBatchFailed,
@@ -16,6 +19,12 @@ import {
   emitJobFailed,
   emitJobStarted,
 } from '../lib/websocket'
+import { ServiceError } from './errors'
+
+async function finalOutcome(jobId: string): Promise<'completed' | 'failed'> {
+  const job = await getJob(jobId)
+  return job?.status === 'completed' ? 'completed' : 'failed'
+}
 
 /**
  * Process batch in background
@@ -30,6 +39,7 @@ export async function processBatchInBackground(
   webhookUrl?: string,
   concurrency?: number,
   overrideModel?: string,
+  unapprove?: boolean,
 ) {
   try {
     await updateBatchStatus(batchId, 'processing')
@@ -65,32 +75,109 @@ export async function processBatchInBackground(
           return false
         }
 
-        await updateJobStatus(jobId, 'processing', { startedAt: new Date() })
+        let claim: Awaited<ReturnType<typeof claimForProcessing>>
+        try {
+          claim = await claimForProcessing(documentId, { unapprove })
+        } catch (error) {
+          const message =
+            error instanceof ServiceError
+              ? error.message
+              : 'Failed to start processing'
+          if (!(error instanceof ServiceError)) {
+            console.error(`[batch] claim failed for ${documentId}:`, error)
+          }
+          failed++
+          const updated = await updateJobStatus(jobId, 'failed', {
+            error: message,
+            completedAt: new Date(),
+          })
+          if (updated) {
+            emitJobFailed(jobId, documentId, documentTypeId, message, batchId)
+          }
+          await updateBatchProgress(batchId, completed, failed + skipped)
+          emitBatchProgress(
+            batchId,
+            documentTypeId,
+            completed,
+            failed + skipped,
+            documentIds.length,
+          )
+          return false
+        }
+        if (claim.unapproved) {
+          triggerWebhookAsync(
+            documentTypeId,
+            claim.document,
+            'document.unapproved',
+          )
+        }
+
+        const started = await updateJobStatus(jobId, 'processing', {
+          startedAt: new Date(),
+          runId: claim.runId,
+        })
+        if (!started) {
+          // cancelJob landed after getJob: free the claim and skip the document.
+          try {
+            await releaseRun(documentId, claim.runId)
+          } catch (releaseError) {
+            console.error(
+              `[batch] failed to release run for ${documentId}:`,
+              releaseError,
+            )
+          }
+          skipped++
+          await updateBatchProgress(batchId, completed, failed + skipped)
+          emitBatchProgress(
+            batchId,
+            documentTypeId,
+            completed,
+            failed + skipped,
+            documentIds.length,
+          )
+          return false
+        }
         emitJobStarted(jobId, documentId, documentTypeId, batchId)
-        return true
+        return { runId: claim.runId }
       },
-      async (_completedCount, total, documentId, error) => {
+      async (_completedCount, total, documentId, error, discarded) => {
         const jobId = jobMap.get(documentId)
         if (!jobId) return
 
+        // Count by the job's real final state: a refused update means the
+        // job was already finalized (e.g. cancelled) and keeps that bucket.
+        let outcome: 'completed' | 'failed'
         if (error) {
-          failed++
-          await updateJobStatus(jobId, 'failed', {
+          const updated = await updateJobStatus(jobId, 'failed', {
             error: error.message,
             completedAt: new Date(),
           })
-          emitJobFailed(
-            jobId,
-            documentId,
-            documentTypeId,
-            error.message,
-            batchId,
-          )
+          if (updated) {
+            outcome = 'failed'
+            emitJobFailed(
+              jobId,
+              documentId,
+              documentTypeId,
+              error.message,
+              batchId,
+            )
+          } else {
+            outcome = await finalOutcome(jobId)
+          }
         } else {
-          completed++
-          await updateJobStatus(jobId, 'completed', { completedAt: new Date() })
-          emitJobCompleted(jobId, documentId, documentTypeId, batchId)
+          const updated = await updateJobStatus(jobId, 'completed', {
+            completedAt: new Date(),
+            ...(discarded && { note: DISCARDED_NOTE }),
+          })
+          if (updated) {
+            outcome = 'completed'
+            emitJobCompleted(jobId, documentId, documentTypeId, batchId)
+          } else {
+            outcome = await finalOutcome(jobId)
+          }
         }
+        if (outcome === 'completed') completed++
+        else failed++
 
         await updateBatchProgress(batchId, completed, failed + skipped)
         emitBatchProgress(

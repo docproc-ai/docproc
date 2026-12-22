@@ -14,6 +14,7 @@ import { StrictMode } from 'react'
 import ReactDOM from 'react-dom/client'
 import { ThemeProvider, useTheme } from './components/theme-provider'
 import { Button } from './components/ui/button'
+import { Toaster } from './components/ui/sonner'
 import * as TanStackQueryProvider from './integrations/tanstack-query/root-provider.tsx'
 import { authClient, signOut, useSession } from './lib/auth'
 import DocumentTypesPage from './pages/document-types'
@@ -287,6 +288,7 @@ function RootLayout() {
           <Outlet />
         </main>
       </div>
+      <Toaster />
       <TanStackRouterDevtools position="bottom-right" />
     </div>
   )

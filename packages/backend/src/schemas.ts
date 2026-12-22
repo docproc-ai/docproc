@@ -78,7 +78,7 @@ export const updateDocumentRequest = z.object({
 })
 
 export const bulkStatusUpdateRequest = z.object({
-  documentIds: z.array(z.uuid()).min(1),
+  documentIds: z.array(z.uuid()).min(1).max(100),
   status: documentStatusEnum,
 })
 
@@ -97,12 +97,14 @@ export type BulkDeleteRequest = z.infer<typeof bulkDeleteRequest>
 
 export const processDocumentRequest = z.object({
   model: z.string().optional(),
+  unapprove: z.boolean().optional(),
 })
 
 export const createBatchRequest = z.object({
   documentIds: z.array(z.uuid()).min(1),
   webhookUrl: z.string().url().optional(),
   concurrency: z.number().int().min(1).max(20).optional(),
+  unapprove: z.boolean().optional(),
 })
 
 export type ProcessDocumentRequest = z.infer<typeof processDocumentRequest>

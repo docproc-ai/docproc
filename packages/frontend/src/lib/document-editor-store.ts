@@ -7,6 +7,7 @@ interface DocumentEditorState {
   hasUnsavedChanges: boolean
   saveFn: (() => Promise<void>) | null
   processFn: ((skipValidation?: boolean) => Promise<void>) | null
+  stopFn: (() => Promise<boolean>) | null
 
   setStreamingData: (data: Record<string, unknown> | null) => void
   setStreamingDocId: (id: string | null) => void
@@ -16,6 +17,7 @@ interface DocumentEditorState {
   registerProcess: (
     fn: ((skipValidation?: boolean) => Promise<void>) | null,
   ) => void
+  registerStop: (fn: (() => Promise<boolean>) | null) => void
   reset: () => void
 }
 
@@ -26,6 +28,7 @@ export const useDocumentEditorStore = create<DocumentEditorState>((set) => ({
   hasUnsavedChanges: false,
   saveFn: null,
   processFn: null,
+  stopFn: null,
 
   setStreamingData: (data) => set({ streamingData: data }),
   setStreamingDocId: (id) => set({ streamingDocId: id }),
@@ -33,6 +36,7 @@ export const useDocumentEditorStore = create<DocumentEditorState>((set) => ({
   setHasUnsavedChanges: (has) => set({ hasUnsavedChanges: has }),
   registerSave: (fn) => set({ saveFn: fn }),
   registerProcess: (fn) => set({ processFn: fn }),
+  registerStop: (fn) => set({ stopFn: fn }),
   reset: () =>
     set({
       streamingData: null,
@@ -41,5 +45,6 @@ export const useDocumentEditorStore = create<DocumentEditorState>((set) => ({
       hasUnsavedChanges: false,
       saveFn: null,
       processFn: null,
+      stopFn: null,
     }),
 }))

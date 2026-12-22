@@ -177,6 +177,27 @@ export function useDocument(id: string) {
       return extractData(data, 'Failed to fetch document')
     },
     enabled: !!id,
+    // The server decides whether a marker is still fresh; poll while it is
+    refetchInterval: (q) => (q.state.data?.processingActive ? 5000 : false),
+  })
+}
+
+export function useCancelProcessing() {
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: async (documentId: string) => {
+      const res = await api.api.documents[':id']['cancel-processing'].$post({
+        param: { id: documentId },
+      })
+      if (!res.ok) await handleApiError(res, 'Failed to cancel extraction')
+      return res.json()
+    },
+    onSuccess: (_, documentId) => {
+      queryClient.invalidateQueries({ queryKey: ['document', documentId] })
+      queryClient.invalidateQueries({ queryKey: ['documents'], exact: false })
+      queryClient.invalidateQueries({ queryKey: ['activeJobs'], exact: false })
+    },
   })
 }
 
@@ -267,6 +288,8 @@ export function useProcessDocumentStreaming() {
     onComplete: (data: Record<string, unknown>) => void,
     onError: (error: string) => void,
     skipValidation?: boolean,
+    unapprove?: boolean,
+    onDiscarded?: () => void,
   ): Promise<void> => {
     // Create new abort controller for this request
     abortControllerRef.current = new AbortController()
@@ -276,14 +299,14 @@ export function useProcessDocumentStreaming() {
       fetch('/api/process/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ documentId, model, skipValidation }),
+        body: JSON.stringify({ documentId, model, skipValidation, unapprove }),
         credentials: 'include',
         signal: abortControllerRef.current?.signal,
       })
         .then(async (response) => {
           if (!response.ok) {
-            const error = await response.json()
-            throw new Error(error.error || 'Failed to start streaming')
+            const error = await response.json().catch(() => null)
+            throw new Error(error?.error || 'Failed to start streaming')
           }
 
           const reader = response.body?.getReader()
@@ -313,6 +336,10 @@ export function useProcessDocumentStreaming() {
                     try {
                       const { jobId } = JSON.parse(data)
                       onStarted(jobId)
+                      // The claim is in place; pick up processingActive
+                      queryClient.invalidateQueries({
+                        queryKey: ['document', documentId],
+                      })
                     } catch (_e) {
                       // Ignore parse errors
                     }
@@ -328,6 +355,8 @@ export function useProcessDocumentStreaming() {
                     } catch (e) {
                       console.error('Failed to parse complete data:', e)
                     }
+                  } else if (eventType === 'discarded') {
+                    onDiscarded?.()
                   } else if (eventType === 'error') {
                     onError(data)
                   } else if (eventType === 'done') {

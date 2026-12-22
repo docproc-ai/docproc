@@ -266,22 +266,29 @@ export function registerWriteTools(
     {
       title: 'Process document',
       description:
-        'Run AI extraction on a pending document. Waits up to 45 seconds for the result; if it is still running, returns a jobId to check with get_job. Requires role: user or admin.',
+        'Run AI extraction on a pending document. Waits up to 45 seconds for the result; if it is still running, returns a jobId to check with get_job. Approved documents need unapprove: true; downstream systems are then told the approval is withdrawn. If the result says discarded: true, the document changed while extracting and the saved status and data are returned instead. Requires role: user or admin.',
       inputSchema: {
         document: z.string().describe('Document slug or id'),
         model: z.string().optional().describe('Override the model'),
+        unapprove: z
+          .boolean()
+          .optional()
+          .describe(
+            'Required to reprocess an approved document; withdraws the approval (downstream systems receive document.unapproved)',
+          ),
       },
       annotations: annotations({
         destructiveHint: false,
         idempotentHint: false,
       }),
     },
-    async ({ document, model }) =>
+    async ({ document, model, unapprove }) =>
       guard(caller, 'document', 'update', async () => {
         const doc = await requireDocument(document)
         const { jobId, done } = await startSingleDocumentProcessing(doc.id, {
           userId: caller.id,
           model,
+          unapprove,
         })
         // No catch needed here: the service already attaches one and logs
         // failures, so a failure after we stop waiting is neither unhandled
@@ -309,6 +316,7 @@ export function registerWriteTools(
           return toolJson({
             status: outcome.status ?? 'processed',
             extractedData: outcome.extractedData,
+            discarded: outcome.discarded,
           })
         } finally {
           clearTimeout(timer)
@@ -340,7 +348,7 @@ export function registerWriteTools(
             `extractedData does not match the schema; nothing was saved:\n${errors.join('\n')}`,
           )
         }
-        const updated = await updateDocumentWithWebhooks(doc, {
+        const { document: updated } = await updateDocumentWithWebhooks(doc, {
           extractedData,
           updatedBy: caller.id,
         })
@@ -359,7 +367,7 @@ export function registerWriteTools(
     {
       title: 'Set document status',
       description:
-        "Approve, reject, or reset to processed one or more documents (up to 100). Approving triggers the type's webhook, per document. rejectionReason applies when rejecting. Requires role: user or admin.",
+        "Approve, reject, or reset to processed one or more documents (up to 100). Approving triggers the type's webhook, per document. A document that changed concurrently is listed under conflicts instead of aborting the rest. rejectionReason applies when rejecting. Requires role: user or admin.",
       inputSchema: {
         documents: z
           .array(z.string().min(1))
@@ -377,23 +385,38 @@ export function registerWriteTools(
     async ({ documents, status, rejectionReason }) =>
       guard(caller, 'document', 'update', async () => {
         const updated: string[] = []
+        const conflicts: { id: string; error: string }[] = []
         const notFound: string[] = []
         for (const ref of documents) {
           const doc = await getDocumentBySlugOrId(ref)
-          const saved = doc
-            ? await updateDocumentWithWebhooks(doc, {
-                status,
-                rejectionReason,
-                updatedBy: caller.id,
-              })
-            : null
-          if (saved) updated.push(saved.id)
-          else notFound.push(ref)
+          if (!doc) {
+            notFound.push(ref)
+            continue
+          }
+          try {
+            const { document: saved } = await updateDocumentWithWebhooks(doc, {
+              status,
+              rejectionReason,
+              updatedBy: caller.id,
+            })
+            if (saved) updated.push(saved.id)
+            else notFound.push(ref)
+          } catch (error) {
+            // Report a lost race and keep going; earlier documents are
+            // already changed. Anything else is a real failure.
+            if (!(error instanceof ServiceError)) throw error
+            conflicts.push({ id: doc.id, error: error.message })
+          }
         }
         if (updated.length === 0) {
-          return toolError(`${DOC_NOT_FOUND}: ${notFound.join(', ')}`)
+          if (conflicts.length === 0) {
+            return toolError(`${DOC_NOT_FOUND}: ${notFound.join(', ')}`)
+          }
+          return toolError(
+            `No documents were updated: ${JSON.stringify({ conflicts, notFound })}`,
+          )
         }
-        return toolJson({ updated, notFound })
+        return toolJson({ updated, conflicts, notFound })
       }),
   )
 

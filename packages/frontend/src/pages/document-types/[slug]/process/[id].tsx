@@ -1,8 +1,10 @@
 import { useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import { XCircle, Zap } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { toast } from 'sonner'
 import { DataEditorTab } from '@/components/editor-tabs'
 import { FormRenderer } from '@/components/form-renderer'
+import { ProcessingBanner } from '@/components/processing-banner'
 import type { JsonSchema } from '@/components/schema-builder/types'
 import {
   Alert,
@@ -24,6 +26,7 @@ import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useDocumentEditorStore } from '@/lib/document-editor-store'
+import { canApproveAnyway, showProcessingBanner } from '@/lib/processing-ui'
 import {
   useDocument,
   useDocuments,
@@ -57,6 +60,7 @@ export default function DocumentEditorPage() {
     registerSave,
     setHasUnsavedChanges,
     processFn,
+    stopFn,
   } = useDocumentEditorStore()
 
   // Only show streaming state if it's for this document
@@ -64,7 +68,7 @@ export default function DocumentEditorPage() {
   const activeStreamingData = isStreaming ? streamingData : null
 
   const { data: docType } = useDocumentType(slug)
-  const { data: currentDoc } = useDocument(documentId)
+  const { data: currentDoc, refetch: refetchDoc } = useDocument(documentId)
   const { data: documentsData } = useDocuments(docType?.id || '', {
     status: 'all',
   })
@@ -110,6 +114,28 @@ export default function DocumentEditorPage() {
     })
     setHasChanges(false)
   }
+
+  // Cancel the extraction (aborting our own stream if it is the one running)
+  const handleCancelExtraction = useCallback(async () => {
+    await stopFn?.()
+  }, [stopFn])
+
+  // Cancel first, reset the editor to the saved data, then approve
+  const handleApproveAnyway = useCallback(async () => {
+    if (!currentDoc) return
+    if (stopFn && !(await stopFn())) return
+    const { data: saved } = await refetchDoc()
+    setEditedData((saved?.extractedData as Record<string, unknown>) || {})
+    setHasChanges(false)
+    try {
+      await updateDocument.mutateAsync({
+        id: currentDoc.id,
+        data: { status: 'approved' },
+      })
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Failed to approve')
+    }
+  }, [currentDoc, stopFn, refetchDoc, updateDocument])
 
   const handleSave = useCallback(async () => {
     await saveRef.current?.()
@@ -238,8 +264,19 @@ export default function DocumentEditorPage() {
               </Alert>
             )}
 
+            {/* Extraction running (this tab or elsewhere) */}
+            {showProcessingBanner(currentDoc) &&
+              currentDoc.processingStartedAt && (
+                <ProcessingBanner
+                  startedAt={currentDoc.processingStartedAt}
+                  canApprove={canApproveAnyway(currentDoc)}
+                  onApproveAnyway={handleApproveAnyway}
+                  onCancel={handleCancelExtraction}
+                />
+              )}
+
             {/* Streaming indicator */}
-            {isStreaming && (
+            {isStreaming && !showProcessingBanner(currentDoc) && (
               <Alert>
                 <Spinner />
                 <AlertDescription>Extracting data...</AlertDescription>

@@ -2,7 +2,9 @@ import { createRoute, OpenAPIHono, z } from '@hono/zod-openapi'
 import { createOpenRouter } from '@openrouter/ai-sdk-provider'
 import { streamText } from 'ai'
 import { streamSSE } from 'hono/streaming'
+import { type DocumentSelect, getDocument } from '../lib/db/document-operations'
 import { prepareDocumentForStreaming, safeParseJson } from '../lib/processing'
+import { triggerWebhookAsync } from '../lib/webhooks'
 import { createBatchRequest, processDocumentRequest } from '../schemas'
 import { processBatchInBackground } from '../services/batch'
 import { startSingleDocumentProcessing } from '../services/documents'
@@ -13,12 +15,17 @@ const openrouterProvider = createOpenRouter({
   apiKey: process.env.OPENROUTER_API_KEY,
 })
 
-import { getDocument } from '../lib/db/document-operations'
+import {
+  claimForProcessing,
+  PROCESSING_STALE_MS,
+  releaseRun,
+} from '../lib/db/document-status'
 import {
   cancelBatch,
   cancelJob,
   createBatch,
   createJob,
+  DISCARDED_NOTE,
   getActiveJobsForDocumentType,
   getBatch,
   getBatchWithJobs,
@@ -36,6 +43,20 @@ import {
   requireAuth,
   requirePermission,
 } from '../middleware/auth'
+
+/** Drop the document's run marker if this job still owns it. */
+async function releaseJobMarker(job: {
+  id: string
+  documentId?: string
+  runId?: string
+}): Promise<void> {
+  if (!job.runId || !job.documentId) return
+  try {
+    await releaseRun(job.documentId, job.runId)
+  } catch (error) {
+    console.error(`Failed to release run marker for job ${job.id}:`, error)
+  }
+}
 
 // Shared schemas
 const errorResponse = z.object({ error: z.string() })
@@ -59,6 +80,7 @@ const streamProcessRoute = createRoute({
             documentId: z.string().uuid(),
             model: z.string().optional(),
             skipValidation: z.boolean().optional(),
+            unapprove: z.boolean().optional(),
           }),
         },
       },
@@ -66,6 +88,10 @@ const streamProcessRoute = createRoute({
   },
   responses: {
     200: { description: 'SSE stream of processing events' },
+    409: {
+      description: 'Document is approved or already being extracted',
+      content: { 'application/json': { schema: errorResponse } },
+    },
     404: {
       description: 'Not found',
       content: { 'application/json': { schema: errorResponse } },
@@ -105,6 +131,10 @@ const processDocumentRoute = createRoute({
             documentId: z.string(),
             extractedData: z.any(),
             status: z.string().optional(),
+            discarded: z.boolean().openapi({
+              description:
+                'True when the result was not saved (document approved, cancelled or superseded during extraction); extractedData is then the saved data',
+            }),
           }),
         },
       },
@@ -115,6 +145,11 @@ const processDocumentRoute = createRoute({
     },
     404: {
       description: 'Not found',
+      content: { 'application/json': { schema: errorResponse } },
+    },
+    409: {
+      description:
+        'Conflict: document is approved (pass unapprove) or already being processed',
       content: { 'application/json': { schema: errorResponse } },
     },
     500: {
@@ -288,27 +323,66 @@ const cancelJobRoute = createRoute({
 export const processingRoutes = new OpenAPIHono()
 
   .openapi(streamProcessRoute, async (c) => {
-    const { documentId, model, skipValidation } = c.req.valid('json')
+    const { documentId, model, skipValidation, unapprove } = c.req.valid('json')
     const user = c.get('user')
 
-    const doc = await getDocument(documentId)
-    if (!doc) {
-      return c.json({ error: 'Document not found' }, 404)
+    // Claim first: a refusal is a clean 409/404 with no job and no events.
+    let claim: Awaited<ReturnType<typeof claimForProcessing>>
+    try {
+      claim = await claimForProcessing(documentId, { unapprove })
+    } catch (error) {
+      if (error instanceof ServiceError) {
+        return c.json(
+          { error: error.message },
+          error.code === 'not_found'
+            ? 404
+            : error.code === 'conflict'
+              ? 409
+              : 400,
+        )
+      }
+      throw error
+    }
+    const { runId } = claim
+    const doc = claim.document
+    if (claim.unapproved) {
+      triggerWebhookAsync(doc.documentTypeId, doc, 'document.unapproved')
     }
 
-    const job = await createJob({
-      documentId,
-      documentTypeId: doc.documentTypeId,
-      createdBy: user?.id,
-    })
+    // One deadline per run, ending before its marker would go stale.
+    const deadline = AbortSignal.timeout(PROCESSING_STALE_MS - 60_000)
 
-    await updateJobStatus(job.id, 'processing', { startedAt: new Date() })
-    emitJobStarted(job.id, documentId, doc.documentTypeId)
+    const release = async () => {
+      try {
+        await releaseRun(documentId, runId)
+      } catch (releaseError) {
+        console.error('Failed to release processing marker:', releaseError)
+      }
+    }
+
+    let job: Awaited<ReturnType<typeof createJob>>
+    try {
+      job = await createJob({
+        documentId,
+        documentTypeId: doc.documentTypeId,
+        createdBy: user?.id,
+      })
+      await updateJobStatus(job.id, 'processing', {
+        startedAt: new Date(),
+        runId,
+      })
+      emitJobStarted(job.id, documentId, doc.documentTypeId)
+    } catch (error) {
+      await release()
+      throw error
+    }
 
     try {
       const streamingContext = await prepareDocumentForStreaming(documentId, {
         overrideModel: model,
         skipValidation,
+        runId,
+        signal: deadline,
       })
 
       const schemaPrompt = `Please analyze the attached document and extract the data according to the provided schema.
@@ -321,19 +395,43 @@ Remember: Output ONLY valid JSON that matches this schema. No explanatory text. 
       return streamSSE(c, async (stream) => {
         let fullText = ''
 
+        const finishDiscarded = async (saved: DocumentSelect | null) => {
+          const updated = await updateJobStatus(job.id, 'completed', {
+            completedAt: new Date(),
+            note: DISCARDED_NOTE,
+          })
+          if (updated) {
+            emitJobCompleted(job.id, documentId, doc.documentTypeId)
+          }
+          await stream.writeSSE({
+            event: 'discarded',
+            data: JSON.stringify({
+              extractedData: saved?.extractedData ?? {},
+              status: saved?.status,
+            }),
+          })
+        }
+
         await stream.writeSSE({
           event: 'started',
           data: JSON.stringify({ jobId: job.id }),
         })
 
         try {
+          if (streamingContext.discardedRejection !== undefined) {
+            await finishDiscarded(streamingContext.discardedRejection)
+            return
+          }
+
           const imageContent = streamingContext.messages[0].content[1]
           const imageData =
             imageContent.type === 'image' ? imageContent.image : ''
 
+          const runSignal = AbortSignal.any([c.req.raw.signal, deadline])
           const result = streamText({
             model: openrouterProvider(streamingContext.modelName),
             system: streamingContext.systemPrompt,
+            abortSignal: runSignal,
             messages: [
               {
                 role: 'user',
@@ -363,28 +461,57 @@ Remember: Output ONLY valid JSON that matches this schema. No explanatory text. 
             }
           }
 
-          const finalData = safeParseJson(fullText)
-          if (finalData) {
-            await streamingContext.updateDocumentOnComplete(finalData)
-            await updateJobStatus(job.id, 'completed', {
+          // AI SDK v6 does not throw on abort: the text stream just ends, and
+          // the truncated text would still parse. An aborted run never saves.
+          if (runSignal.aborted) {
+            const reason = deadline.aborted
+              ? 'Extraction timed out'
+              : 'Client disconnected'
+            const updated = await updateJobStatus(job.id, 'failed', {
+              error: reason,
               completedAt: new Date(),
             })
-            emitJobCompleted(job.id, documentId, doc.documentTypeId)
-            await stream.writeSSE({
-              event: 'complete',
-              data: JSON.stringify(finalData),
-            })
+            if (updated) {
+              emitJobFailed(job.id, documentId, doc.documentTypeId, reason)
+            }
+            // The client may be gone; a failed write must not escape.
+            await stream
+              .writeSSE({ event: 'error', data: reason })
+              .catch(() => {})
+            return
+          }
+
+          const finalData = safeParseJson(fullText)
+          if (finalData) {
+            const saved =
+              await streamingContext.updateDocumentOnComplete(finalData)
+            if (saved.discarded) {
+              await finishDiscarded(saved.document)
+            } else {
+              const updated = await updateJobStatus(job.id, 'completed', {
+                completedAt: new Date(),
+              })
+              if (updated) {
+                emitJobCompleted(job.id, documentId, doc.documentTypeId)
+              }
+              await stream.writeSSE({
+                event: 'complete',
+                data: JSON.stringify(finalData),
+              })
+            }
           } else {
-            await updateJobStatus(job.id, 'failed', {
+            const updated = await updateJobStatus(job.id, 'failed', {
               error: 'Failed to parse extracted data',
               completedAt: new Date(),
             })
-            emitJobFailed(
-              job.id,
-              documentId,
-              doc.documentTypeId,
-              'Failed to parse extracted data',
-            )
+            if (updated) {
+              emitJobFailed(
+                job.id,
+                documentId,
+                doc.documentTypeId,
+                'Failed to parse extracted data',
+              )
+            }
             await stream.writeSSE({
               event: 'error',
               data: 'Failed to parse extracted data',
@@ -398,26 +525,34 @@ Remember: Output ONLY valid JSON that matches this schema. No explanatory text. 
         } catch (error) {
           const message =
             error instanceof Error ? error.message : 'Processing failed'
-          await updateJobStatus(job.id, 'failed', {
+          const updated = await updateJobStatus(job.id, 'failed', {
             error: message,
             completedAt: new Date(),
           })
-          emitJobFailed(job.id, documentId, doc.documentTypeId, message)
+          if (updated) {
+            emitJobFailed(job.id, documentId, doc.documentTypeId, message)
+          }
           await stream.writeSSE({
             event: 'error',
             data: message,
           })
+        } finally {
+          // Every exit path (complete, parse failure, abort, error) frees the marker.
+          await release()
         }
       })
     } catch (error) {
       console.error('Streaming error:', error)
+      await release()
       const message =
         error instanceof Error ? error.message : 'Processing failed'
-      await updateJobStatus(job.id, 'failed', {
+      const updated = await updateJobStatus(job.id, 'failed', {
         error: message,
         completedAt: new Date(),
       })
-      emitJobFailed(job.id, documentId, doc.documentTypeId, message)
+      if (updated) {
+        emitJobFailed(job.id, documentId, doc.documentTypeId, message)
+      }
       return c.json({ error: message }, 500)
     }
   })
@@ -431,9 +566,10 @@ Remember: Output ONLY valid JSON that matches this schema. No explanatory text. 
       const { jobId, done } = await startSingleDocumentProcessing(documentId, {
         userId: user?.id,
         model: body?.model,
+        unapprove: body?.unapprove,
       })
       try {
-        const { extractedData, status } = await done
+        const { extractedData, status, discarded } = await done
         return c.json(
           {
             success: true,
@@ -441,6 +577,7 @@ Remember: Output ONLY valid JSON that matches this schema. No explanatory text. 
             documentId,
             extractedData,
             status,
+            discarded,
           },
           200,
         )
@@ -453,7 +590,11 @@ Remember: Output ONLY valid JSON that matches this schema. No explanatory text. 
       if (error instanceof ServiceError) {
         return c.json(
           { error: error.message },
-          error.code === 'not_found' ? 404 : 400,
+          error.code === 'not_found'
+            ? 404
+            : error.code === 'conflict'
+              ? 409
+              : 400,
         )
       }
       throw error
@@ -462,7 +603,8 @@ Remember: Output ONLY valid JSON that matches this schema. No explanatory text. 
 
   .openapi(createBatchRoute, async (c) => {
     try {
-      const { documentIds, webhookUrl, concurrency } = c.req.valid('json')
+      const { documentIds, webhookUrl, concurrency, unapprove } =
+        c.req.valid('json')
       const user = c.get('user')
 
       const documents = await Promise.all(
@@ -504,6 +646,8 @@ Remember: Output ONLY valid JSON that matches this schema. No explanatory text. 
         documentIds,
         webhookUrl,
         concurrency,
+        undefined,
+        unapprove,
       )
 
       return c.json(
@@ -573,6 +717,7 @@ Remember: Output ONLY valid JSON that matches this schema. No explanatory text. 
       }
 
       for (const job of result.cancelledJobs) {
+        await releaseJobMarker(job)
         if (job.documentId) {
           emitJobFailed(
             job.id,
@@ -626,6 +771,8 @@ Remember: Output ONLY valid JSON that matches this schema. No explanatory text. 
       if (!cancelled) {
         return c.json({ error: 'Failed to cancel job' }, 500)
       }
+
+      await releaseJobMarker(cancelled)
 
       let documentTypeId: string | undefined
       if (cancelled.batchId) {

@@ -13,6 +13,10 @@ export interface JobProgress {
   partialData?: unknown
 }
 
+/** Job note when an extraction finished but its result was not saved. */
+export const DISCARDED_NOTE =
+  'discarded: document approved, cancelled or superseded during extraction'
+
 export interface Job {
   id: string
   documentId: string
@@ -21,6 +25,8 @@ export interface Job {
   status: JobStatus
   progress?: JobProgress
   error?: string
+  note?: string
+  runId?: string
   createdAt: Date
   startedAt?: Date
   completedAt?: Date
@@ -121,16 +127,23 @@ export async function updateJobStatus(
   extra?: {
     progress?: JobProgress
     error?: string
+    note?: string
+    runId?: string
     startedAt?: Date
     completedAt?: Date
   },
 ): Promise<Job | undefined> {
   const job = jobs.get(id)
   if (!job) return undefined
+  // Terminal states are final (e.g. a cancelled job must not flip to
+  // completed when its run finishes). undefined means "not updated".
+  if (job.status === 'completed' || job.status === 'failed') return undefined
 
   job.status = status
   if (extra?.progress) job.progress = extra.progress
   if (extra?.error) job.error = extra.error
+  if (extra?.note) job.note = extra.note
+  if (extra?.runId) job.runId = extra.runId
   if (extra?.startedAt) job.startedAt = extra.startedAt
   if (extra?.completedAt) job.completedAt = extra.completedAt
 
@@ -329,6 +342,20 @@ export async function getActiveBatches(): Promise<Batch[]> {
     }
   }
   return active
+}
+
+export async function getActiveJobByRunId(
+  runId: string,
+): Promise<Job | undefined> {
+  for (const job of jobs.values()) {
+    if (
+      job.runId === runId &&
+      (job.status === 'pending' || job.status === 'processing')
+    ) {
+      return job
+    }
+  }
+  return undefined
 }
 
 export async function getActiveJobs(): Promise<Job[]> {

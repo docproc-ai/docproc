@@ -59,6 +59,11 @@ export const document = pgTable(
     extractedData: json('extracted_data'),
     schemaSnapshot: json('schema_snapshot'),
     rejectionReason: text('rejection_reason'),
+    // Marker for the extraction run currently allowed to write results.
+    processingRunId: uuid('processing_run_id'),
+    processingStartedAt: timestamp('processing_started_at', {
+      withTimezone: true,
+    }),
     createdAt: timestamp('created_at').defaultNow(),
     updatedAt: timestamp('updated_at')
       .defaultNow()

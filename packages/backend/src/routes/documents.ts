@@ -3,12 +3,12 @@ import { degrees, PDFDocument } from 'pdf-lib'
 import sharp from 'sharp'
 import {
   bulkDeleteDocuments,
-  bulkUpdateDocumentStatus,
   deleteDocument,
   getDocument,
   getDocumentBySlugOrId,
   getDocuments,
 } from '../lib/db/document-operations'
+import { isProcessingActive } from '../lib/db/document-status'
 import {
   requireApiKeyOrAuth,
   requireAuth,
@@ -20,7 +20,12 @@ import {
   getDocumentsQuery,
   updateDocumentRequest,
 } from '../schemas'
-import { updateDocumentWithWebhooks } from '../services/documents'
+import {
+  bulkUpdateStatusWithWebhooks,
+  cancelDocumentProcessing,
+  updateDocumentWithWebhooks,
+} from '../services/documents'
+import { ServiceError } from '../services/errors'
 import { storage } from '../storage'
 
 // Shared schemas
@@ -45,7 +50,15 @@ const documentResponse = z.object({
   updatedAt: z.any(),
   createdBy: z.string().uuid().nullable(),
   updatedBy: z.string().uuid().nullable(),
+  processingStartedAt: z.any().nullable(),
+  processingActive: z.boolean(),
 })
+
+const withProcessingActive = <
+  T extends Parameters<typeof isProcessingActive>[0],
+>(
+  doc: T,
+) => ({ ...doc, processingActive: isProcessingActive(doc) })
 
 // Route definitions
 const listRoute = createRoute({
@@ -226,6 +239,33 @@ const updateRoute = createRoute({
       description: 'Not found',
       content: { 'application/json': { schema: errorResponse } },
     },
+    409: {
+      description: 'Status changed concurrently; edits were not saved',
+      content: { 'application/json': { schema: errorResponse } },
+    },
+    500: {
+      description: 'Server error',
+      content: { 'application/json': { schema: errorResponse } },
+    },
+  },
+})
+
+const cancelProcessingRoute = createRoute({
+  method: 'post',
+  path: '/{id}/cancel-processing',
+  tags: ['Documents'],
+  summary: 'Cancel an in-flight extraction for a document',
+  middleware: [requireAuth, requirePermission('document', 'update')] as const,
+  request: { params: idParam },
+  responses: {
+    200: {
+      description: 'Document with the processing marker cleared',
+      content: { 'application/json': { schema: documentResponse } },
+    },
+    404: {
+      description: 'Not found',
+      content: { 'application/json': { schema: errorResponse } },
+    },
     500: {
       description: 'Server error',
       content: { 'application/json': { schema: errorResponse } },
@@ -294,7 +334,7 @@ export const documentsRoutes = new OpenAPIHono()
       })
       return c.json(
         {
-          documents: result.documents,
+          documents: result.documents.map(withProcessingActive),
           pagination: {
             page: result.page,
             pageSize: result.pageSize,
@@ -314,7 +354,7 @@ export const documentsRoutes = new OpenAPIHono()
     try {
       const { documentIds, status } = c.req.valid('json')
       const user = c.get('user')
-      const count = await bulkUpdateDocumentStatus(
+      const count = await bulkUpdateStatusWithWebhooks(
         documentIds,
         status,
         user?.id,
@@ -408,7 +448,7 @@ export const documentsRoutes = new OpenAPIHono()
       if (!result) {
         return c.json({ error: 'Document not found' }, 404)
       }
-      return c.json(result, 200)
+      return c.json(withProcessingActive(result), 200)
     } catch (error) {
       console.error('Failed to get document:', error)
       return c.json({ error: 'Failed to get document' }, 500)
@@ -426,7 +466,7 @@ export const documentsRoutes = new OpenAPIHono()
         return c.json({ error: 'Document not found' }, 404)
       }
 
-      const result = await updateDocumentWithWebhooks(doc, {
+      const { document: result } = await updateDocumentWithWebhooks(doc, {
         extractedData: data.extractedData as
           | Record<string, unknown>
           | undefined,
@@ -442,10 +482,31 @@ export const documentsRoutes = new OpenAPIHono()
         return c.json({ error: 'Document not found' }, 404)
       }
 
-      return c.json(result, 200)
+      return c.json(withProcessingActive(result), 200)
     } catch (error) {
+      if (error instanceof ServiceError && error.code === 'conflict') {
+        return c.json({ error: error.message }, 409)
+      }
       console.error('Failed to update document:', error)
       return c.json({ error: 'Failed to update document' }, 500)
+    }
+  })
+
+  .openapi(cancelProcessingRoute, async (c) => {
+    try {
+      const { id } = c.req.valid('param')
+      const doc = await getDocumentBySlugOrId(id)
+      if (!doc) {
+        return c.json({ error: 'Document not found' }, 404)
+      }
+      const result = await cancelDocumentProcessing(doc.id)
+      if (!result) {
+        return c.json({ error: 'Document not found' }, 404)
+      }
+      return c.json(withProcessingActive(result), 200)
+    } catch (error) {
+      console.error('Failed to cancel processing:', error)
+      return c.json({ error: 'Failed to cancel processing' }, 500)
     }
   })
 

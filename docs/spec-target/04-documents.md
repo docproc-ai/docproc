@@ -57,6 +57,27 @@ stateDiagram-v2
     approved --> [*]: Final State
 ```
 
+### Safe Transitions
+
+Every status change is one conditional `UPDATE ... WHERE <expected state> RETURNING`, so concurrent callers cannot overwrite each other and webhooks fire only for the call that really changed the row.
+
+- **Approve** is guarded by `status IS DISTINCT FROM 'approved'` and fires `document.approved` only if a row changed. **Unapprove** is guarded by `status = 'approved'` and fires `document.unapproved` only if a row changed.
+- A losing approve (already approved, or approved by someone else a moment ago) is not an error: it returns the current document and fires nothing.
+- A `PUT` that carries edits besides `status` and loses the status guard returns **409** instead of silently dropping the edits. If the document is already in the requested status, the edits are still saved.
+- Every explicit status change (approve, unapprove, reject, reset to pending; single, bulk or MCP `set_document_status`) clears the processing marker. Writing `extractedData` by hand (REST `PUT`, MCP `update_document_data`) clears it too. Either way any running extraction is cancelled, so a late result cannot overwrite the reviewer's decision or hand-entered data.
+- Other transitions (for example `processed` to `rejected`) are guarded by `status IS DISTINCT FROM 'approved'` and fire no webhook.
+
+### Processing Marker
+
+Two nullable columns on `document` (migration `0009`) mark an extraction in flight:
+
+| Column | Purpose |
+|--------|---------|
+| `processing_run_id` (uuid) | The run's ticket. A run may save its result only while it still owns this id. |
+| `processing_started_at` (timestamptz) | Display and expiry. A marker older than 10 minutes (`PROCESSING_STALE_MS`) counts as abandoned. |
+
+Both are set and compared in SQL using the database clock. Document responses include `processingStartedAt` and `processingActive` (true while the marker is fresh). See [Processing](./05-processing.md#run-safety-claim-cancel-unapprove-discard) for how runs claim, release and cancel it.
+
 ## Upload Flow
 
 ```mermaid
@@ -285,30 +306,13 @@ app.get('/api/documents/:id/file', requireApiKeyOrAuth, async (c) => {
 
 ### Bulk Status Update
 
-```typescript
-// POST /api/documents/bulk-status
-app.post('/api/documents/bulk-status', requireAuth, requirePermission('document:update'), async (c) => {
-  const { documentIds, status } = await c.req.json()
+```http
+POST /api/documents/bulk-status
 
-  const results = await db.update(documents)
-    .set({
-      status,
-      updatedBy: c.get('user').id,
-      updatedAt: new Date(),
-    })
-    .where(inArray(documents.id, documentIds))
-    .returning()
-
-  // Trigger webhooks for status changes
-  for (const doc of results) {
-    if (status === 'approved') {
-      await triggerWebhook(doc.documentTypeId, doc, 'document.approved')
-    }
-  }
-
-  return c.json({ updated: results.length })
-})
+{ "documentIds": ["uuid", "uuid"], "status": "approved" }
 ```
+
+Bulk status changes use the same per-document transitions and webhook rules as a single change. `POST /api/documents/bulk-status` accepts at most **100** ids (duplicates are ignored) and returns the number of documents that **actually changed**. Webhooks for changed documents are delivered in the background, at most 5 at a time. A failure on one document is logged and does not stop the rest.
 
 ### Bulk Delete
 
