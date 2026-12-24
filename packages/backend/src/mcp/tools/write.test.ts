@@ -243,6 +243,7 @@ describe('write tools', () => {
         done: Promise.resolve({
           extractedData: { total: 5 },
           status: 'processed',
+          discarded: false,
         }),
       })
       const res = await call('process_document', {
@@ -252,10 +253,12 @@ describe('write tools', () => {
       expect(startProc).toHaveBeenCalledWith('d1', {
         userId: USER.id,
         model: 'm/x',
+        unapprove: undefined,
       })
       expect(JSON.parse(text(res))).toEqual({
         status: 'processed',
         extractedData: { total: 5 },
+        discarded: false,
       })
     })
 
@@ -279,7 +282,7 @@ describe('write tools', () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
       startProc.mockResolvedValue({
         jobId: 'j1',
-        done: Promise.resolve({ extractedData: {} }),
+        done: Promise.resolve({ extractedData: {}, discarded: false }),
       })
       await call('process_document', { document: 'doc-1' })
       expect(vi.getTimerCount()).toBe(0)
@@ -309,12 +312,63 @@ describe('write tools', () => {
     it('passes through the status the document ended in', async () => {
       startProc.mockResolvedValue({
         jobId: 'j1',
-        done: Promise.resolve({ extractedData: { a: 1 }, status: 'approved' }),
+        done: Promise.resolve({
+          extractedData: { a: 1 },
+          status: 'approved',
+          discarded: false,
+        }),
       })
       const res = await call('process_document', { document: 'doc-1' })
       expect(JSON.parse(text(res))).toEqual({
         status: 'approved',
         extractedData: { a: 1 },
+        discarded: false,
+      })
+    })
+
+    it('tells the caller to pass unapprove for an approved document', async () => {
+      startProc.mockRejectedValue(
+        new ServiceError(
+          'conflict',
+          'Document is approved. Reprocess with unapprove to re-extract; downstream systems will receive document.unapproved.',
+        ),
+      )
+      const res = await call('process_document', { document: 'doc-1' })
+      expect(res.isError).toBe(true)
+      expect(text(res)).toContain('unapprove')
+    })
+
+    it('passes unapprove: true to the service', async () => {
+      startProc.mockResolvedValue({
+        jobId: 'j1',
+        done: Promise.resolve({
+          extractedData: {},
+          status: 'processed',
+          discarded: false,
+        }),
+      })
+      await call('process_document', { document: 'doc-1', unapprove: true })
+      expect(startProc).toHaveBeenCalledWith(
+        'd1',
+        expect.objectContaining({ unapprove: true }),
+      )
+    })
+
+    it('reports a discarded result with the saved status and data', async () => {
+      startProc.mockResolvedValue({
+        jobId: 'j1',
+        done: Promise.resolve({
+          extractedData: { saved: true },
+          status: 'approved',
+          discarded: true,
+        }),
+      })
+      const res = await call('process_document', { document: 'doc-1' })
+      expect(res.isError).toBeFalsy()
+      expect(JSON.parse(text(res))).toMatchObject({
+        discarded: true,
+        status: 'approved',
+        extractedData: { saved: true },
       })
     })
   })
@@ -331,7 +385,10 @@ describe('write tools', () => {
     })
 
     it('saves valid data with updatedBy', async () => {
-      update.mockResolvedValue({ ...DOC, extractedData: { total: 3 } } as never)
+      update.mockResolvedValue({
+        document: { ...DOC, extractedData: { total: 3 } },
+        changed: true,
+      } as never)
       const res = await call('update_document_data', {
         document: 'doc-1',
         extractedData: { total: 3 },
@@ -357,7 +414,10 @@ describe('write tools', () => {
             properties: { total: { type: 'number' } },
           },
         } as never)
-        update.mockResolvedValue({ ...DOC } as never)
+        update.mockResolvedValue({
+          document: { ...DOC },
+          changed: true,
+        } as never)
         const bad = await call('update_document_data', {
           document: 'doc-1',
           extractedData: { total: 'x' },
@@ -389,7 +449,10 @@ describe('write tools', () => {
             properties: { due: { type: 'string', format: 'date' } },
           },
         } as never)
-        update.mockResolvedValue({ ...DOC } as never)
+        update.mockResolvedValue({
+          document: { ...DOC },
+          changed: true,
+        } as never)
         const warn = vi.spyOn(console, 'warn')
         try {
           const bad = await call('update_document_data', {
@@ -432,7 +495,9 @@ describe('write tools', () => {
       getDoc.mockImplementation(
         async (r) => ({ ...DOC, id: String(r) }) as never,
       )
-      update.mockImplementation(async (d) => d as never)
+      update.mockImplementation(
+        async (d) => ({ document: d, changed: true }) as never,
+      )
       const res = await call('set_document_status', {
         documents: ['a', 'b'],
         status: 'approved',
@@ -444,12 +509,61 @@ describe('write tools', () => {
       )
       expect(JSON.parse(text(res))).toEqual({
         updated: ['a', 'b'],
+        conflicts: [],
         notFound: [],
       })
     })
 
+    it('returns the current document, no error, when nothing changed', async () => {
+      update.mockResolvedValue({
+        document: { ...DOC, status: 'approved' },
+        changed: false,
+      } as never)
+      const res = await call('set_document_status', {
+        documents: ['a'],
+        status: 'approved',
+      })
+      expect(res.isError).toBeFalsy()
+      expect(JSON.parse(text(res)).updated).toEqual(['d1'])
+    })
+
+    it('reports a per-document conflict alongside the successes', async () => {
+      getDoc.mockImplementation(
+        async (r) => ({ ...DOC, id: String(r) }) as never,
+      )
+      update.mockImplementation(async (d) => {
+        if (d.id === 'b') throw new ServiceError('conflict', 'lost the race')
+        return { document: d, changed: true } as never
+      })
+      const res = await call('set_document_status', {
+        documents: ['a', 'b', 'c'],
+        status: 'rejected',
+        rejectionReason: 'blurry',
+      })
+      expect(res.isError).toBeFalsy()
+      expect(JSON.parse(text(res))).toEqual({
+        updated: ['a', 'c'],
+        conflicts: [{ id: 'b', error: 'lost the race' }],
+        notFound: [],
+      })
+    })
+
+    it('still propagates non-service errors', async () => {
+      update.mockRejectedValue(new Error('db down'))
+      const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+      const res = await call('set_document_status', {
+        documents: ['a'],
+        status: 'approved',
+      })
+      errSpy.mockRestore()
+      expect(res.isError).toBe(true)
+      expect(text(res)).not.toContain('db down')
+    })
+
     it('passes the rejection reason', async () => {
-      update.mockImplementation(async (d) => d as never)
+      update.mockImplementation(
+        async (d) => ({ document: d, changed: true }) as never,
+      )
       await call('set_document_status', {
         documents: ['a'],
         status: 'rejected',
@@ -462,7 +576,9 @@ describe('write tools', () => {
     })
 
     it('leaves rejectionReason untouched when omitted', async () => {
-      update.mockImplementation(async (d) => d as never)
+      update.mockImplementation(
+        async (d) => ({ document: d, changed: true }) as never,
+      )
       await call('set_document_status', {
         documents: ['a'],
         status: 'rejected',
@@ -484,7 +600,9 @@ describe('write tools', () => {
       getDoc.mockImplementation(async (r) =>
         r === 'a' ? (DOC as never) : null,
       )
-      update.mockImplementation(async (d) => d as never)
+      update.mockImplementation(
+        async (d) => ({ document: d, changed: true }) as never,
+      )
       const res = await call('set_document_status', {
         documents: ['a', 'zzz'],
         status: 'approved',
@@ -492,6 +610,7 @@ describe('write tools', () => {
       expect(res.isError).toBeFalsy()
       expect(JSON.parse(text(res))).toEqual({
         updated: ['d1'],
+        conflicts: [],
         notFound: ['zzz'],
       })
     })
@@ -537,6 +656,45 @@ describe('write tools', () => {
         updatedBy: USER.id,
       })
       expect(text(res)).not.toContain('secret')
+    })
+
+    it('update_document_type passes category and tags through', async () => {
+      updateType.mockResolvedValue(TYPE as never)
+      const res = await call('update_document_type', {
+        documentType: 'invoices',
+        category: null,
+        tags: ['x'],
+      })
+      expect(res.isError).toBeFalsy()
+      expect(updateType).toHaveBeenCalledWith('t1', {
+        category: null,
+        tags: ['x'],
+        updatedBy: USER.id,
+      })
+    })
+
+    it('create_document_type passes category and tags through', async () => {
+      createType.mockResolvedValue(TYPE as never)
+      await call('create_document_type', {
+        name: 'N',
+        schema: {},
+        category: 'Accounting',
+        tags: ['a'],
+      })
+      expect(createType.mock.calls[0][0]).toMatchObject({
+        category: 'Accounting',
+        tags: ['a'],
+      })
+    })
+
+    it('a ServiceError invalid becomes a tool error with its message', async () => {
+      updateType.mockRejectedValue(new ServiceError('invalid', 'Too many tags'))
+      const res = await call('update_document_type', {
+        documentType: 'invoices',
+        tags: ['x'],
+      })
+      expect(res.isError).toBe(true)
+      expect(text(res)).toBe('Too many tags')
     })
   })
 })

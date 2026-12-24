@@ -12,15 +12,16 @@ import {
   ChevronLeft,
   Keyboard,
   Save,
-  Zap,
   Settings,
   Square,
   Trash2,
   Undo2,
   XCircle,
+  Zap,
 } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useLocalStorage } from 'react-use'
+import { toast } from 'sonner'
 import {
   DocumentQueue,
   useDocumentProcessingState,
@@ -50,7 +51,7 @@ import {
 import { useSession } from '@/lib/auth'
 import { useDocumentEditorStore } from '@/lib/document-editor-store'
 import {
-  useCancelJob,
+  useCancelProcessing,
   useDocument,
   useDocumentType,
   useProcessDocumentStreaming,
@@ -85,10 +86,10 @@ export default function ProcessLayout() {
     setStreamingDocId,
     setIsStreaming,
     registerProcess,
+    registerStop,
   } = useDocumentEditorStore()
 
   // Local state for this route only
-  const [streamingJobId, setStreamingJobId] = useState<string | null>(null)
   const [modelOverride, setModelOverride] = useState('')
   const abortStreamRef = useRef<(() => void) | null>(null)
 
@@ -111,9 +112,10 @@ export default function ProcessLayout() {
   const rotateDocument = useRotateDocument()
 
   // Track processing state for the selected document
-  const { isProcessing: isDocProcessing, activeJobsMap } =
-    useDocumentProcessingState(docType?.id || '')
-  const cancelJob = useCancelJob()
+  const { isProcessing: isDocProcessing } = useDocumentProcessingState(
+    docType?.id || '',
+  )
+  const cancelProcessing = useCancelProcessing()
 
   // WebSocket for live updates
   useDocumentTypeLiveUpdates(docType?.id)
@@ -179,9 +181,20 @@ export default function ProcessLayout() {
     async (skipValidation = false) => {
       if (!currentDoc) return
 
+      // Reprocessing an approved document withdraws the approval; confirm here
+      // so both the Process button and Force Process get it.
+      const unapprove = currentDoc.status === 'approved'
+      if (
+        unapprove &&
+        !window.confirm(
+          'Unapprove and reprocess? Downstream systems will be told the approval is withdrawn.',
+        )
+      ) {
+        return
+      }
+
       setIsStreaming(true)
       setStreamingDocId(currentDoc.id)
-      setStreamingJobId(null)
       setStreamingData({})
       abortStreamRef.current = abortStreaming
 
@@ -189,16 +202,22 @@ export default function ProcessLayout() {
         await processWithStreaming(
           currentDoc.id,
           modelOverride || undefined,
-          (jobId) => setStreamingJobId(jobId),
+          () => {},
           (partialData) => setStreamingData({ ...partialData }),
           (completeData) => setStreamingData({ ...completeData }),
-          (error) => console.error('Processing error:', error),
+          (error) => toast.error(error || 'Processing failed'),
           skipValidation,
+          unapprove,
+          () =>
+            toast.info(
+              'Extraction finished after the document was approved or cancelled; its result was not saved.',
+            ),
         )
+      } catch {
+        // Already reported through onError
       } finally {
         setIsStreaming(false)
         setStreamingDocId(null)
-        setStreamingJobId(null)
         abortStreamRef.current = null
       }
     },
@@ -218,50 +237,76 @@ export default function ProcessLayout() {
     return () => registerProcess(null)
   }, [handleProcess, registerProcess])
 
-  const handleStop = useCallback(async () => {
-    // Stop streaming if active
+  // Cancels the document's extraction on the server first, then stops the
+  // local stream (if any). The local stream is stopped even if the cancel
+  // failed: the server saves nothing from an aborted stream. Returns false if
+  // the server-side cancel failed, so callers (Approve anyway) don't proceed.
+  const handleStop = useCallback(async (): Promise<boolean> => {
+    let cancelled = true
+    if (selectedDocId) {
+      try {
+        await cancelProcessing.mutateAsync(selectedDocId)
+      } catch (error) {
+        toast.error(
+          error instanceof Error
+            ? error.message
+            : 'Failed to cancel extraction',
+        )
+        cancelled = false
+      }
+    }
     if (abortStreamRef.current) {
       abortStreamRef.current()
       setIsStreaming(false)
       setStreamingDocId(null)
       abortStreamRef.current = null
     }
-    // Cancel the streaming job if we have its ID
-    if (streamingJobId) {
-      await cancelJob.mutateAsync(streamingJobId)
-      setStreamingJobId(null)
-    }
-    // Cancel batch job if active (for non-streaming jobs)
-    if (selectedDocId && !streamingJobId) {
-      const job = activeJobsMap.get(selectedDocId)
-      if (job) {
-        await cancelJob.mutateAsync(job.jobId)
-      }
-    }
-  }, [selectedDocId, activeJobsMap, cancelJob, streamingJobId])
+    return cancelled
+  }, [selectedDocId, cancelProcessing, setIsStreaming, setStreamingDocId])
+
+  useEffect(() => {
+    registerStop(handleStop)
+    return () => registerStop(null)
+  }, [handleStop, registerStop])
 
   const handleApprove = useCallback(async () => {
     if (!currentDoc) return
-    await updateDocument.mutateAsync({
-      id: currentDoc.id,
-      data: { status: 'approved' },
-    })
-  }, [currentDoc, updateDocument])
+    // Approving mid-stream behaves like "Approve anyway": stop first
+    if (abortStreamRef.current && !(await handleStop())) return
+    try {
+      await updateDocument.mutateAsync({
+        id: currentDoc.id,
+        data: { status: 'approved' },
+      })
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Failed to approve')
+    }
+  }, [currentDoc, updateDocument, handleStop])
 
   const handleUnapprove = useCallback(async () => {
     if (!currentDoc) return
-    await updateDocument.mutateAsync({
-      id: currentDoc.id,
-      data: { status: 'processed' },
-    })
+    try {
+      await updateDocument.mutateAsync({
+        id: currentDoc.id,
+        data: { status: 'processed' },
+      })
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : 'Failed to unapprove',
+      )
+    }
   }, [currentDoc, updateDocument])
 
   const handleReject = useCallback(async () => {
     if (!currentDoc) return
-    await updateDocument.mutateAsync({
-      id: currentDoc.id,
-      data: { status: 'rejected' },
-    })
+    try {
+      await updateDocument.mutateAsync({
+        id: currentDoc.id,
+        data: { status: 'rejected' },
+      })
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Failed to reject')
+    }
   }, [currentDoc, updateDocument])
 
   const handleSaveFromHeader = useCallback(async () => {

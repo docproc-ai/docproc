@@ -25,6 +25,8 @@ export const documentType = pgTable('document_type', {
   modelName: text('model_name'),
   // Pattern for generating document slugs, e.g. "{vendor}-{invoice_number}-{id()}"
   slugPattern: text('slug_pattern'),
+  category: text('category'),
+  tags: text('tags').array().notNull().default([]),
   createdAt: timestamp('created_at').defaultNow(),
   updatedAt: timestamp('updated_at')
     .defaultNow()
@@ -59,6 +61,11 @@ export const document = pgTable(
     extractedData: json('extracted_data'),
     schemaSnapshot: json('schema_snapshot'),
     rejectionReason: text('rejection_reason'),
+    // Marker for the extraction run currently allowed to write results.
+    processingRunId: uuid('processing_run_id'),
+    processingStartedAt: timestamp('processing_started_at', {
+      withTimezone: true,
+    }),
     createdAt: timestamp('created_at').defaultNow(),
     updatedAt: timestamp('updated_at')
       .defaultNow()

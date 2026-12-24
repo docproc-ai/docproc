@@ -513,6 +513,31 @@ export function useDocumentUpdates(documentId: string | null) {
 }
 ```
 
+## Run Safety: Claim, Cancel, Unapprove, Discard
+
+Document status is protected while an extraction runs. Every entry point (single process, stream, batch) first **claims** the document; only then does it create a job.
+
+**Claim.** One conditional `UPDATE` sets `processing_run_id` (a fresh UUID, the run's ticket) and `processing_started_at = now()`. It succeeds only if the document is not approved and has no marker, or the marker is older than 10 minutes. Otherwise the request fails with **409 Conflict**:
+
+- approved: `Document is approved. Reprocess with unapprove to re-extract; downstream systems will receive document.unapproved.`
+- marker held: `An extraction is already running for this document`
+
+A refused stream request returns a plain 409 before any job or WebSocket event exists. In a batch, the refused document's job is marked failed and the rest continue. Documents in status `processed` can be reprocessed; there is no longer a refusal for them.
+
+**Unapprove.** `unapprove: true` (stream request, single-process request, batch request, MCP `process_document`) turns the claim into one `UPDATE` that moves an approved document to `processed` and takes the marker together. `document.unapproved` fires only if that row changed. Without the flag an approved document is never touched.
+
+**Save.** Every result write (processed save, stream completion, validation rejection) is guarded by `status IS DISTINCT FROM 'approved'` **and** `processing_run_id = <this run>`, and clears the marker. If the guard fails the document was approved, cancelled, hand-edited or claimed by a newer run: the result is **discarded**, no webhook fires, and `[processing] result discarded` is logged. `document.processed` fires only when the save changed the row.
+
+**Discarded reporting.**
+- Single process (`POST /api/process/{documentId}`) returns `discarded: true` with the **saved** `extractedData` and `status`, never the unsaved result.
+- The stream sends a `discarded` SSE event (payload: saved `extractedData` and `status`) instead of `complete`, then `done`.
+- MCP `process_document` returns `discarded` in its result.
+- The in-memory job ends `completed` with the note `discarded: document approved, cancelled or superseded during extraction`.
+
+**Cancel.** `POST /api/documents/{id}/cancel-processing` (session auth, `document:update`) clears the marker, fails that run's active in-memory job (`Cancelled by user`, `job:failed` event) and returns the document. The run's later save is discarded. Cancelling a job or batch clears the markers of its in-flight documents too. An explicit human status change (approve, unapprove, reject, reset to pending, single or bulk) and a hand edit of the extracted data also cancel a running extraction. Job statuses `completed` and `failed` are final and can never move to another state.
+
+**Release.** A run always frees its own marker (never a newer run's) on error, abort and parse failure. The stream route passes the client's disconnect signal to the model call, so closing the tab stops the run and frees the document at once. Every AI call also has a deadline of 9 minutes, so a run ends before its marker can expire. An interrupted run (client disconnect, Stop, or the deadline) saves nothing, even if part of the result had already streamed: its job fails with `Client disconnected` or `Extraction timed out` and the document keeps its previous state.
+
 ## API Endpoints
 
 ### Process Single Document

@@ -4,12 +4,14 @@ import { z } from 'zod'
 import { getDocuments } from '../../lib/db/document-operations'
 import { getDocumentTypes } from '../../lib/db/document-type-operations'
 import { getBatchWithJobs, getJob } from '../../lib/db/job-operations'
+import { normalizeCategory, normalizeTag } from '../../lib/tags'
 import { ServiceError } from '../../services/errors'
 import { storage } from '../../storage'
 import type { McpCaller } from '../caller'
 import {
   guard,
   MAX_FILE_BYTES,
+  projectDocumentType,
   requireDocument,
   requireDocumentType,
   toolError,
@@ -55,18 +57,46 @@ export function registerReadTools(server: McpServer, caller: McpCaller): void {
     {
       title: 'List document types',
       description:
-        'List all document types with their slug, document counts by status, and top-level field names. Requires role: user or admin.',
-      inputSchema: {},
+        'List document types with their slug, category, tags, document counts by status, and top-level field names. Optionally filter by category and/or tag. Requires role: user or admin.',
+      inputSchema: {
+        category: z
+          .string()
+          .optional()
+          .describe(
+            'Only types in this category (case-insensitive). Empty string or "Uncategorized" matches types with no category.',
+          ),
+        tag: z
+          .string()
+          .optional()
+          .describe('Only types with this tag (normalized before matching)'),
+      },
       annotations,
     },
-    async () =>
+    async ({ category, tag }) =>
       guard(caller, 'documentType', 'list', async () => {
-        const types = await getDocumentTypes()
+        const wantCategory =
+          category === undefined ? undefined : normalizeCategory(category)
+        // A tag that normalizes to '' (e.g. "" or "--") means no tag filter
+        const wantTag =
+          (tag === undefined ? '' : normalizeTag(tag)) || undefined
+        const types = (await getDocumentTypes()).filter((t) => {
+          if (
+            wantCategory !== undefined &&
+            (wantCategory === null
+              ? t.category !== null
+              : t.category?.toLowerCase() !== wantCategory.toLowerCase())
+          ) {
+            return false
+          }
+          return wantTag === undefined || t.tags.includes(wantTag)
+        })
         return toolJson(
           types.map((t) => ({
             id: t.id,
             slug: t.slug,
             name: t.name,
+            category: t.category,
+            tags: t.tags,
             documentCount: t.documentCount,
             statusCounts: t.statusCounts,
             fields: topLevelFields(t.schema),
@@ -89,15 +119,7 @@ export function registerReadTools(server: McpServer, caller: McpCaller): void {
     async ({ documentType }) =>
       guard(caller, 'documentType', 'list', async () => {
         const t = await requireDocumentType(documentType)
-        return toolJson({
-          id: t.id,
-          slug: t.slug,
-          name: t.name,
-          schema: t.schema,
-          slugPattern: t.slugPattern,
-          modelName: t.modelName,
-          validationInstructions: t.validationInstructions,
-        })
+        return toolJson(projectDocumentType(t))
       }),
   )
 

@@ -14,8 +14,13 @@ import { StrictMode } from 'react'
 import ReactDOM from 'react-dom/client'
 import { ThemeProvider, useTheme } from './components/theme-provider'
 import { Button } from './components/ui/button'
+import { Toaster } from './components/ui/sonner'
 import * as TanStackQueryProvider from './integrations/tanstack-query/root-provider.tsx'
 import { authClient, signOut, useSession } from './lib/auth'
+import {
+  parseTypeListSearch,
+  type TypeSort,
+} from './lib/document-type-grouping'
 import DocumentTypesPage from './pages/document-types'
 import ProcessLayout from './pages/document-types/[slug]/process'
 import DocumentEditorPage from './pages/document-types/[slug]/process/[id]'
@@ -287,6 +292,7 @@ function RootLayout() {
           <Outlet />
         </main>
       </div>
+      <Toaster />
       <TanStackRouterDevtools position="bottom-right" />
     </div>
   )
@@ -326,6 +332,17 @@ const uploadRoute = createRoute({
 const documentTypesRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/document-types',
+  // Optional on the route type so plain links to /document-types need no search
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): { q?: string; tags?: string; sort?: TypeSort } => {
+    const p = parseTypeListSearch(search)
+    return {
+      q: p.q || undefined,
+      tags: p.tags.length ? p.tags.join(',') : undefined,
+      sort: p.sort !== 'name' ? p.sort : undefined,
+    }
+  },
   component: () => (
     <AuthGuard>
       <DocumentTypesPage />

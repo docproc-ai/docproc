@@ -10,6 +10,8 @@ export interface ValidationResult {
 export interface ProcessingOptions {
   skipValidation?: boolean
   overrideModel?: string
+  /** Ticket from claimForProcessing; guards the result write. */
+  runId?: string
 }
 
 export interface ProcessingResult {

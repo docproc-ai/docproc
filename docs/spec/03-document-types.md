@@ -16,6 +16,8 @@ interface DocumentType {
   validationInstructions: string    // AI validation rules
   providerName: string              // AI provider (anthropic, openrouter)
   modelName: string                 // AI model name
+  category: string | null           // Single grouping label (max 60 chars), null = Uncategorized
+  tags: string[]                    // Lowercase-hyphenated, max 20 tags of max 40 chars
   createdAt: Date
   updatedAt: Date
   createdBy: string                 // User ID

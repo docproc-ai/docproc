@@ -60,11 +60,13 @@ The token only identifies the user. On every request the server loads the user a
 | `create_upload_link` | `document:create` | Create a one-time browser upload link (see below) |
 | `get_upload` | `document:create` | Check an upload link: `pending`, `completed` or `expired` |
 | `upload_document` | `document:create` | Upload a tiny base64 file, optionally start extraction |
-| `process_document` | `document:update` | Run extraction; waits 45 s, then returns a job id for `get_job` |
+| `process_document` | `document:update` | Run extraction; waits 45 s, then returns a job id for `get_job`. An approved document needs `unapprove: true`. The result carries `discarded` |
 | `update_document_data` | `document:update` | Edit extracted data (validated against the schema) |
-| `set_document_status` | `document:update` | Set `approved`, `rejected` or `processed` |
+| `set_document_status` | `document:update` | Set `approved`, `rejected` or `processed` (up to 100 documents). Returns `{ updated, conflicts: [{ id, error }], notFound }` |
 | `create_document_type` | `documentType:create` | Create a type (admin) |
 | `update_document_type` | `documentType:update` | Update a type (admin) |
+
+`list_document_types` and `get_document_type` return `category` (string or `null`) and `tags` (string array). `list_document_types` takes optional filters `category` (case-insensitive; empty or "Uncategorized" matches types with no category) and `tag` (normalized before matching). `create_document_type` and `update_document_type` accept `category` and `tags`; on update, `tags` replaces the whole list and a null or empty `category` clears it. Invalid values return a tool error.
 
 A refused call returns a tool error that names the role and the missing permission, for example ``this needs documentType:create``.
 
@@ -90,6 +92,9 @@ Rules:
 
 - `upload_document` is limited to 5 MB decoded, but base64 through chat makes anything beyond a few KB impractical; use `create_upload_link` instead.
 - `process_document` waits up to 45 seconds. If extraction is still running it returns a job id.
+- `process_document` on an approved document fails with a conflict unless `unapprove: true` is passed. With it, the approval is withdrawn and downstream systems receive `document.unapproved`. A document that already has a fresh extraction running also conflicts (the marker expires after 10 minutes).
+- `discarded: true` in the result means the document was approved, edited by hand or cancelled while the extraction ran. The result was not saved, and `status` and `extractedData` are what is actually saved.
+- `set_document_status` reports a document the service refuses with a conflict under `conflicts` and carries on with the rest; documents changed before it stay changed. If nothing was updated the call is a tool error. Webhooks fire only for documents whose status really changed.
 - PDFs are returned as raw files rather than rendered pages.
 
 ## Accepted gaps

@@ -13,6 +13,8 @@ Webhooks remain **unchanged** from the current implementation. The webhook syste
 | `document.approved` | User approves document | Status -> approved |
 | `document.unapproved` | User unapproves document | Status: approved -> other |
 
+Webhooks fire only when a status change really happened: a losing approve, a repeated unapprove, or a status set to its current value fires nothing. Bulk approve and unapprove (`POST /api/documents/bulk-status`) fire the same events as single changes. A document can be approved, unapproved (for example by reprocessing with `unapprove`) and approved again, so consumers should expect repeated `document.approved` events for one document and treat `document.unapproved` as "withdraw what you booked". Reprocessing an approved document fires `document.unapproved` followed later by `document.processed`.
+
 ## Event Flow
 
 ```mermaid

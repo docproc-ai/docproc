@@ -17,6 +17,7 @@ import {
   updateDocumentTypeRequest,
 } from '../schemas'
 import { uploadDocuments } from '../services/documents'
+import { ServiceError } from '../services/errors'
 import { storage } from '../storage'
 
 // Shared schemas
@@ -40,6 +41,8 @@ const documentTypeResponse = z.object({
   modelName: z.string().nullish(),
   slugPattern: z.string().nullish(),
   webhookConfig: z.any().openapi({ type: 'object' }).nullish(),
+  category: z.string().nullish(),
+  tags: z.array(z.string()),
   createdAt: z.any(),
   updatedAt: z.any(),
 })
@@ -96,6 +99,10 @@ const createRoute_ = createRoute({
     201: {
       description: 'Created document type',
       content: { 'application/json': { schema: documentTypeResponse } },
+    },
+    400: {
+      description: 'Invalid request',
+      content: { 'application/json': { schema: errorResponse } },
     },
     500: {
       description: 'Server error',
@@ -154,6 +161,10 @@ const updateRoute = createRoute({
     },
     404: {
       description: 'Not found',
+      content: { 'application/json': { schema: errorResponse } },
+    },
+    400: {
+      description: 'Invalid request',
       content: { 'application/json': { schema: errorResponse } },
     },
     500: {
@@ -289,11 +300,16 @@ export const documentTypesRoutes = new OpenAPIHono()
         webhookConfig: data.webhookConfig as
           | Record<string, unknown>
           | undefined,
+        category: data.category,
+        tags: data.tags,
         createdBy: user?.id,
       })
 
       return c.json(result, 201)
     } catch (error) {
+      if (error instanceof ServiceError && error.code === 'invalid') {
+        return c.json({ error: error.message }, 400)
+      }
       console.error('Failed to create document type:', error)
       return c.json({ error: 'Failed to create document type' }, 500)
     }
@@ -335,6 +351,8 @@ export const documentTypesRoutes = new OpenAPIHono()
         webhookConfig: data.webhookConfig as
           | Record<string, unknown>
           | undefined,
+        category: data.category,
+        tags: data.tags,
         updatedBy: user?.id,
       })
 
@@ -344,6 +362,9 @@ export const documentTypesRoutes = new OpenAPIHono()
 
       return c.json(result, 200)
     } catch (error) {
+      if (error instanceof ServiceError && error.code === 'invalid') {
+        return c.json({ error: error.message }, 400)
+      }
       console.error('Failed to update document type:', error)
       return c.json({ error: 'Failed to update document type' }, 500)
     }

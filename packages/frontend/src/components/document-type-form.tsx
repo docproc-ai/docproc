@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { CategoryInput } from '@/components/category-input'
 import Editor from '@/components/editor'
 import { SchemaEditorTab } from '@/components/editor-tabs'
 import { ModelSelector } from '@/components/model-selector'
 import { type JsonSchema, SchemaBuilder } from '@/components/schema-builder'
+import { TagInput } from '@/components/tag-input'
 import {
   Card,
   CardContent,
@@ -17,6 +19,9 @@ import {
   type WebhookConfig,
   WebhookConfigComponent,
 } from '@/components/webhook-config'
+import { formFromSaved } from '@/lib/document-type-form'
+import { allCategories, allTags } from '@/lib/document-type-grouping'
+import { useDocumentTypes } from '@/lib/queries'
 
 interface DocumentTypeFormProps {
   initialData?: {
@@ -26,7 +31,11 @@ interface DocumentTypeFormProps {
     slugPattern: string | null
     schema: JsonSchema
     webhookConfig?: WebhookConfig | null
+    category?: string | null
+    tags?: string[]
   }
+  /** Show the Category and Tags fields (settings page only). */
+  showOrganization?: boolean
   onFormDataChange?: (formData: {
     name: string
     validationInstructions: string
@@ -34,6 +43,8 @@ interface DocumentTypeFormProps {
     slugPattern: string
     schema: JsonSchema
     webhookConfig: WebhookConfig | null
+    category: string
+    tags: string[]
     isValid: boolean
   }) => void
 }
@@ -54,19 +65,44 @@ const defaultSchema: JsonSchema = {
 export function DocumentTypeForm({
   initialData,
   onFormDataChange,
+  showOrganization = false,
 }: DocumentTypeFormProps) {
-  const [name, setName] = useState(initialData?.name || '')
-  const [validationInstructions, setValidationInstructions] = useState(
-    initialData?.validationInstructions || '',
+  const { data: existingTypes } = useDocumentTypes()
+  const categorySuggestions = useMemo(
+    () => allCategories(existingTypes ?? []),
+    [existingTypes],
   )
-  const [modelName, setModelName] = useState(initialData?.modelName || '')
-  const [slugPattern, setSlugPattern] = useState(initialData?.slugPattern || '')
+  const tagSuggestions = useMemo(
+    () => allTags(existingTypes ?? []),
+    [existingTypes],
+  )
+  // Same helper the settings page uses to detect changes, so they can't drift
+  const [initial] = useState(() =>
+    formFromSaved(initialData ?? { name: '', schema: defaultSchema }),
+  )
+  const [name, setName] = useState(initial.name)
+  const [validationInstructions, setValidationInstructions] = useState(
+    initial.validationInstructions,
+  )
+  const [modelName, setModelName] = useState(initial.modelName)
+  const [slugPattern, setSlugPattern] = useState(initial.slugPattern)
   const [schemaText, setSchemaText] = useState(
-    JSON.stringify(initialData?.schema || defaultSchema, null, 2),
+    JSON.stringify(initial.schema, null, 2),
   )
   const [webhookConfig, setWebhookConfig] = useState<WebhookConfig | null>(
-    initialData?.webhookConfig || null,
+    initial.webhookConfig,
   )
+  const [category, setCategory] = useState(initial.category)
+  const [tags, setTags] = useState<string[]>(initial.tags)
+
+  // After a save the server may re-spell category/tags; follow the saved
+  // values (only these two fields) so the form doesn't stay dirty.
+  const savedCategory = initialData?.category
+  const savedTagsKey = JSON.stringify(initialData?.tags)
+  useEffect(() => {
+    setCategory(savedCategory || '')
+    setTags(initialData?.tags ?? [])
+  }, [savedCategory, savedTagsKey])
 
   const isValid = !!name
 
@@ -88,6 +124,8 @@ export function DocumentTypeForm({
         slugPattern,
         schema,
         webhookConfig,
+        category,
+        tags,
         isValid,
       })
     }
@@ -98,6 +136,8 @@ export function DocumentTypeForm({
     slugPattern,
     schema,
     webhookConfig,
+    category,
+    tags,
     isValid,
     onFormDataChange,
   ])
@@ -141,6 +181,33 @@ export function DocumentTypeForm({
               model ID.
             </p>
           </div>
+          {showOrganization && (
+            <>
+              <div className="space-y-2">
+                <Label htmlFor="category">Category (optional)</Label>
+                <CategoryInput
+                  id="category"
+                  ownCategory={initialData?.category}
+                  value={category}
+                  onChange={setCategory}
+                  suggestions={categorySuggestions}
+                />
+                <p className="text-xs text-muted-foreground">
+                  Groups this type on the document types list. Pick an existing
+                  category or type a new one.
+                </p>
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="tags">Tags (optional)</Label>
+                <TagInput
+                  id="tags"
+                  value={tags}
+                  onChange={setTags}
+                  suggestions={tagSuggestions}
+                />
+              </div>
+            </>
+          )}
           <div className="space-y-2">
             <Label htmlFor="slugPattern">
               Document Slug Pattern (optional)

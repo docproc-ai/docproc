@@ -50,6 +50,7 @@ _Simply define what data you want extracted (using our visual schema builder), t
 - Alternative options: build schemas without the visual editor, or ask AI to create schemas for you
 - Configure field types, validation rules, and structure for your specific use case
 - Set up webhooks for external integrations (optional)
+- Use **categories and tags** to group, filter and sort document types as the list grows
 
 ### 2. Human-in-the-Loop Extraction Workflow
 
@@ -89,6 +90,7 @@ _Intuitive form interface for reviewing and editing extracted data_
 - **Human Review & Approval**: Manual verification and correction of AI-extracted data
 - **Multi-Format Support**: Process PDFs and images with built-in document viewer
 - **Extraction Workflow**: Upload → AI Extract → Human Review/Edit → Approve → Webhook/Export
+- **Safe Approvals**: An approval is never undone by a late extraction; approve or cancel while the AI is still working, and reprocess approved documents on purpose
 
 ### 🔧 Schema Management
 
@@ -157,6 +159,11 @@ claude.ai needs the server reachable over public HTTPS; Claude Code can use a lo
 Attaching a PDF in chat works too: Claude creates a one-time upload link, you open it, sign in and drop the file, and Claude picks up the uploaded document.
 
 What Claude can do equals your DocProc role, and it is checked on every call. If an admin changes your role, the change applies on Claude's next request. See [docs/spec-target/11-mcp.md](docs/spec-target/11-mcp.md) for details.
+
+## 📚 How-to guides
+
+- [Organize document types](docs/how-to/organize-document-types.md): group types with categories, add tags, filter and share a filtered view, and set both through the API or MCP
+- [Reprocessing and approvals](docs/how-to/reprocessing-and-approvals.md): approve or cancel while the AI is extracting, reprocess an approved document, and what webhooks receive
 
 ## 🔧 API Reference
 

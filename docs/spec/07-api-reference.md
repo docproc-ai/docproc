@@ -89,6 +89,8 @@ Content-Type: application/json
     "required": ["invoiceNumber"]
   },
   "validationInstructions": "Validate this is an invoice...",
+  "category": "Accounting",
+  "tags": ["finance", "ap"],
   "providerName": "anthropic",
   "modelName": "claude-3-5-sonnet-20241022",
   "webhookConfig": {
@@ -131,6 +133,8 @@ Content-Type: application/json
 ```
 
 **Body**: Same as create (partial updates supported)
+
+`category` (string or `null`, max 60 characters) and `tags` (string array, max 20 tags of max 40 characters) are accepted on create and update and returned on every document type. Tags are lowercased, hyphenated, split on commas and de-duplicated; `tags` on update replaces the whole list. Category spellings match ignoring case (an existing spelling wins), `"Uncategorized"` and empty mean `null`, and changing only the case of a type's own category renames it for every type sharing it. Violating a limit returns `400` with `{ "error": "..." }`. See [Organize document types](../how-to/organize-document-types.md).
 
 ### Delete Document Type
 

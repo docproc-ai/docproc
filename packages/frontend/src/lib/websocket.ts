@@ -1,5 +1,13 @@
-import { useQueryClient } from '@tanstack/react-query'
+import { type QueryClient, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useRef, useState } from 'react'
+
+// The server decides the final state (a result may have been discarded), so
+// refetch instead of hard-coding a status.
+function refreshDocument(queryClient: QueryClient, documentId: string) {
+  queryClient.invalidateQueries({ queryKey: ['documents'], exact: false })
+  queryClient.invalidateQueries({ queryKey: ['document', documentId] })
+  queryClient.invalidateQueries({ queryKey: ['activeJobs'], exact: false })
+}
 
 // Event types from backend
 export type JobEventType =
@@ -229,108 +237,18 @@ export function useDocumentTypeLiveUpdates(documentTypeId: string | undefined) {
 
         // Update document in cache when job completes or progresses
         if (event.documentId) {
-          if (event.type === 'job:completed') {
-            // Optimistically update document status in list cache
-            queryClient.setQueriesData(
-              { queryKey: ['documents'], exact: false },
-              (old: unknown) => {
-                if (!old || typeof old !== 'object' || !('documents' in old))
-                  return old
-                const data = old as {
-                  documents: Array<{ id: string; status: string | null }>
-                }
-                return {
-                  ...data,
-                  documents: data.documents.map((doc) =>
-                    doc.id === event.documentId
-                      ? { ...doc, status: 'processed' }
-                      : doc,
-                  ),
-                }
-              },
-            )
-            // Force refetch individual document for fresh extracted data
-            queryClient.refetchQueries({
-              queryKey: ['document', event.documentId],
-            })
-            // Invalidate active jobs
-            queryClient.invalidateQueries({
-              queryKey: ['activeJobs'],
-              exact: false,
-            })
-          } else if (event.type === 'job:progress' && event.data.partialData) {
-            // Optimistically update with partial data
-            queryClient.setQueryData(
-              ['document', event.documentId],
-              (old: unknown) => {
-                if (!old || typeof old !== 'object') return old
-                return {
-                  ...old,
-                  extractedData: event.data.partialData,
-                  status: 'processing',
-                }
-              },
-            )
-          } else if (event.type === 'job:failed') {
-            // Optimistically update document status in list cache
-            queryClient.setQueriesData(
-              { queryKey: ['documents'], exact: false },
-              (old: unknown) => {
-                if (!old || typeof old !== 'object' || !('documents' in old))
-                  return old
-                const data = old as {
-                  documents: Array<{ id: string; status: string | null }>
-                }
-                return {
-                  ...data,
-                  documents: data.documents.map((doc) =>
-                    doc.id === event.documentId
-                      ? { ...doc, status: 'pending' }
-                      : doc,
-                  ),
-                }
-              },
-            )
-            // Force refetch individual document
-            queryClient.refetchQueries({
-              queryKey: ['document', event.documentId],
-            })
-            // Invalidate active jobs
-            queryClient.invalidateQueries({
-              queryKey: ['activeJobs'],
-              exact: false,
-            })
+          if (event.type === 'job:completed' || event.type === 'job:failed') {
+            refreshDocument(queryClient, event.documentId)
           } else if (event.type === 'job:started') {
-            // Optimistically mark document as processing in individual cache
-            queryClient.setQueryData(
-              ['document', event.documentId],
-              (old: unknown) => {
-                if (!old || typeof old !== 'object') return old
-                return {
-                  ...old,
-                  status: 'processing',
-                }
-              },
-            )
-            // Also update documents list cache to show processing status
-            queryClient.setQueriesData(
-              { queryKey: ['documents'], exact: false },
-              (old: unknown) => {
-                if (!old || typeof old !== 'object' || !('documents' in old))
-                  return old
-                const data = old as {
-                  documents: Array<{ id: string; status: string | null }>
-                }
-                return {
-                  ...data,
-                  documents: data.documents.map((doc) =>
-                    doc.id === event.documentId
-                      ? { ...doc, status: 'processing' }
-                      : doc,
-                  ),
-                }
-              },
-            )
+            // The server owns processingActive; refetch rather than fake a status.
+            // job:progress is intentionally ignored for the document cache.
+            queryClient.invalidateQueries({
+              queryKey: ['document', event.documentId],
+            })
+            queryClient.invalidateQueries({
+              queryKey: ['documents'],
+              exact: false,
+            })
           }
         }
 
@@ -494,62 +412,11 @@ export function useBatchSubscription(batchId: string | undefined) {
         }
 
         // Also handle individual job completions within batch
-        if (event.documentId && event.type === 'job:completed') {
-          // Optimistically update document status in list cache
-          queryClient.setQueriesData(
-            { queryKey: ['documents'], exact: false },
-            (old: unknown) => {
-              if (!old || typeof old !== 'object' || !('documents' in old))
-                return old
-              const data = old as {
-                documents: Array<{ id: string; status: string | null }>
-              }
-              return {
-                ...data,
-                documents: data.documents.map((doc) =>
-                  doc.id === event.documentId
-                    ? { ...doc, status: 'processed' }
-                    : doc,
-                ),
-              }
-            },
-          )
-          // Force refetch individual document for fresh extracted data
-          queryClient.refetchQueries({
-            queryKey: ['document', event.documentId],
-          })
-          queryClient.invalidateQueries({
-            queryKey: ['activeJobs'],
-            exact: false,
-          })
-        } else if (event.documentId && event.type === 'job:failed') {
-          // Optimistically update document status in list cache
-          queryClient.setQueriesData(
-            { queryKey: ['documents'], exact: false },
-            (old: unknown) => {
-              if (!old || typeof old !== 'object' || !('documents' in old))
-                return old
-              const data = old as {
-                documents: Array<{ id: string; status: string | null }>
-              }
-              return {
-                ...data,
-                documents: data.documents.map((doc) =>
-                  doc.id === event.documentId
-                    ? { ...doc, status: 'pending' }
-                    : doc,
-                ),
-              }
-            },
-          )
-          // Force refetch individual document
-          queryClient.refetchQueries({
-            queryKey: ['document', event.documentId],
-          })
-          queryClient.invalidateQueries({
-            queryKey: ['activeJobs'],
-            exact: false,
-          })
+        if (
+          event.documentId &&
+          (event.type === 'job:completed' || event.type === 'job:failed')
+        ) {
+          refreshDocument(queryClient, event.documentId)
         }
       },
       [batchId, queryClient],

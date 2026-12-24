@@ -29,6 +29,31 @@ export async function requireDocumentType(ref: string) {
   return t
 }
 
+/** Picked fields for a document type result; never `webhookConfig`. */
+export function projectDocumentType(t: {
+  id: string
+  slug: string
+  name: string
+  schema: unknown
+  slugPattern: string | null
+  modelName: string | null
+  validationInstructions: string | null
+  category: string | null
+  tags: string[]
+}) {
+  return {
+    id: t.id,
+    slug: t.slug,
+    name: t.name,
+    schema: t.schema,
+    slugPattern: t.slugPattern,
+    modelName: t.modelName,
+    validationInstructions: t.validationInstructions,
+    category: t.category,
+    tags: t.tags,
+  }
+}
+
 /** A tool-level failure the model can read and act on. */
 export function toolError(text: string): CallToolResult {
   return { isError: true, content: [{ type: 'text', text }] }

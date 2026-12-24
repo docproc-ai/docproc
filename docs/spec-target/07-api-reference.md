@@ -98,6 +98,8 @@ Content-Type: application/json
     "required": ["invoiceNumber"]
   },
   "validationInstructions": "Validate this is an invoice...",
+  "category": "Accounting",
+  "tags": ["finance", "ap"],
   "modelName": "anthropic/claude-3.5-sonnet",
   "webhookConfig": {
     "events": {
@@ -136,6 +138,8 @@ GET /api/document-types/:id
 PUT /api/document-types/:id
 Content-Type: application/json
 ```
+
+Partial updates supported. `category` (string or `null`, max 60 characters) and `tags` (max 20 tags of max 40 characters) are normalized as in [Organize document types](../how-to/organize-document-types.md); `tags` replaces the whole list, and a violated limit returns `400` with `{ "error": "..." }`.
 
 ### Delete Document Type
 
